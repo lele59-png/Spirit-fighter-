@@ -31,7 +31,7 @@ jobs:
         run: npm run build
 
       - name: Install Capacitor CLI & Android platform
-        run: npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+        run: npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
 
       - name: Ensure Android project exists & sync assets
         run: |
