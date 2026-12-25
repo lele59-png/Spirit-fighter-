@@ -1,0 +1,16 @@
+{
+  "appId": "com.spiritfighter.game",
+  "appName": "Spirit Fighter",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "backgroundColor": "#050507",
+  "android": {
+    "backgroundColor": "#050507",
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

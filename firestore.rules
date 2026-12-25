@@ -1,0 +1,167 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidSpiritId(id) {
+      return id in ['guruh', 'bayang', 'bara', 'benteng', 'panah'];
+    }
+
+    function isValidTier(tier) {
+      return tier in ['Pahlawan', 'Elit', 'Master', 'Grandmaster', 'Epik', 'Lagenda', 'Mitos'];
+    }
+
+    function isValidPlayerProfile(data) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'friendId', 'coins', 'diamonds', 'rankStars', 'rankTier',
+        'wins', 'losses', 'selectedSpiritId', 'spiritLevels',
+        'unlockedSkins', 'equippedSkins', 'unlockedSkills', 'equippedAltSkills',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'displayName', 'friendId', 'coins', 'diamonds', 'rankStars', 'rankTier',
+        'wins', 'losses', 'selectedSpiritId', 'spiritLevels',
+        'unlockedSkins', 'equippedSkins', 'unlockedSkills', 'equippedAltSkills',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.uid is string && data.uid == request.auth.uid && isValidId(data.uid) &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+      data.friendId is string && data.friendId.size() >= 3 && data.friendId.size() <= 32 && data.friendId.matches('^[a-zA-Z0-9_\\-]+$') &&
+      data.coins is int && data.coins >= 0 && data.coins <= 10000000 &&
+      data.diamonds is int && data.diamonds >= 0 && data.diamonds <= 1000000 &&
+      data.rankStars is int && data.rankStars >= 0 && data.rankStars <= 10000 &&
+      data.rankTier is string && isValidTier(data.rankTier) &&
+      data.wins is int && data.wins >= 0 && data.wins <= 100000 &&
+      data.losses is int && data.losses >= 0 && data.losses <= 100000 &&
+      data.selectedSpiritId is string && isValidSpiritId(data.selectedSpiritId) &&
+      data.spiritLevels is map && data.spiritLevels.keys().size() <= 5 &&
+      data.spiritLevels.keys().hasOnly(['guruh', 'bayang', 'bara', 'benteng', 'panah']) &&
+      data.unlockedSkins is list && data.unlockedSkins.size() <= 25 &&
+      (data.unlockedSkins.size() == 0 || (data.unlockedSkins[0] is string && data.unlockedSkins[0].size() <= 60)) &&
+      data.equippedSkins is map && data.equippedSkins.keys().size() <= 5 &&
+      data.equippedSkins.keys().hasOnly(['guruh', 'bayang', 'bara', 'benteng', 'panah']) &&
+      data.unlockedSkills is list && data.unlockedSkills.size() <= 25 &&
+      (data.unlockedSkills.size() == 0 || (data.unlockedSkills[0] is string && data.unlockedSkills[0].size() <= 60)) &&
+      data.equippedAltSkills is map && data.equippedAltSkills.keys().size() <= 5 &&
+      data.equippedAltSkills.keys().hasOnly(['guruh', 'bayang', 'bara', 'benteng', 'panah']) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidMatchRecord(data) {
+      return data.keys().hasAll([
+        'ownerId', 'mode', 'spiritId', 'result', 'kills', 'deaths', 'assists',
+        'coinsEarned', 'diamondsEarned', 'durationSec', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId', 'mode', 'spiritId', 'result', 'kills', 'deaths', 'assists',
+        'coinsEarned', 'diamondsEarned', 'durationSec', 'createdAt'
+      ]) &&
+      data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId) &&
+      data.mode in ['ranked', 'classic', 'training'] &&
+      data.spiritId is string && isValidSpiritId(data.spiritId) &&
+      data.result in ['win', 'loss'] &&
+      data.kills is int && data.kills >= 0 && data.kills <= 200 &&
+      data.deaths is int && data.deaths >= 0 && data.deaths <= 200 &&
+      data.assists is int && data.assists >= 0 && data.assists <= 200 &&
+      data.coinsEarned is int && data.coinsEarned >= 0 && data.coinsEarned <= 10000 &&
+      data.diamondsEarned is int && data.diamondsEarned >= 0 && data.diamondsEarned <= 1000 &&
+      data.durationSec is int && data.durationSec >= 1 && data.durationSec <= 7200 &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidLeaderboardEntry(data) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'rankTier', 'rankStars', 'wins', 'favoriteSpiritId', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'displayName', 'rankTier', 'rankStars', 'wins', 'favoriteSpiritId', 'updatedAt'
+      ]) &&
+      data.uid is string && data.uid == request.auth.uid && isValidId(data.uid) &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+      data.rankTier is string && isValidTier(data.rankTier) &&
+      data.rankStars is int && data.rankStars >= 0 && data.rankStars <= 10000 &&
+      data.wins is int && data.wins >= 0 && data.wins <= 100000 &&
+      data.favoriteSpiritId is string && isValidSpiritId(data.favoriteSpiritId) &&
+      data.updatedAt is timestamp;
+    }
+
+    match /players/{playerId} {
+      allow get: if isValidId(playerId) && isOwner(playerId);
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create: if isValidId(playerId) && isVerifiedUser() && isOwner(playerId)
+        && isValidPlayerProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(playerId) && isVerifiedUser() && isOwner(playerId)
+        && isValidPlayerProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'friendId', 'coins', 'diamonds', 'rankStars', 'rankTier',
+          'wins', 'losses', 'selectedSpiritId', 'spiritLevels',
+          'unlockedSkins', 'equippedSkins', 'unlockedSkills', 'equippedAltSkills',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+
+      match /matches/{matchId} {
+        allow get: if isValidId(playerId) && isValidId(matchId) && isOwner(playerId);
+        allow list: if isValidId(playerId) && isOwner(playerId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(playerId) && isValidId(matchId) && isVerifiedUser() && isOwner(playerId)
+          && isValidMatchRecord(incoming())
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/players/$(playerId));
+        allow update, delete: if false;
+      }
+    }
+
+    match /leaderboard/{playerId} {
+      allow get: if isValidId(playerId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.rankStars >= 0;
+      allow create: if isValidId(playerId) && isVerifiedUser() && isOwner(playerId)
+        && isValidLeaderboardEntry(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(playerId) && isVerifiedUser() && isOwner(playerId)
+        && isValidLeaderboardEntry(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'rankTier', 'rankStars', 'wins', 'favoriteSpiritId', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /test/connection {
+      allow get: if true;
+    }
+  }
+}

@@ -1,0 +1,209 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Stores a player's Coins, Diamonds, Ranked progress, Guardian Spirit upgrade levels, purchased skins, and purchased latest skills.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "friendId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "coins": {
+          "type": "integer"
+        },
+        "diamonds": {
+          "type": "integer"
+        },
+        "rankStars": {
+          "type": "integer"
+        },
+        "rankTier": {
+          "type": "string",
+          "enum": ["Pahlawan", "Elit", "Master", "Grandmaster", "Epik", "Lagenda", "Mitos"]
+        },
+        "wins": {
+          "type": "integer"
+        },
+        "losses": {
+          "type": "integer"
+        },
+        "selectedSpiritId": {
+          "type": "string",
+          "enum": ["guruh", "bayang", "bara", "benteng", "panah"]
+        },
+        "spiritLevels": {
+          "type": "object"
+        },
+        "unlockedSkins": {
+          "type": "array"
+        },
+        "equippedSkins": {
+          "type": "object"
+        },
+        "unlockedSkills": {
+          "type": "array"
+        },
+        "equippedAltSkills": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "friendId",
+        "coins",
+        "diamonds",
+        "rankStars",
+        "rankTier",
+        "wins",
+        "losses",
+        "selectedSpiritId",
+        "spiritLevels",
+        "unlockedSkins",
+        "equippedSkins",
+        "unlockedSkills",
+        "equippedAltSkills",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MatchRecord": {
+      "title": "MatchRecord",
+      "description": "Records a completed 5v5 match result and Coin/Diamond rewards.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["ranked", "classic", "training"]
+        },
+        "spiritId": {
+          "type": "string",
+          "enum": ["guruh", "bayang", "bara", "benteng", "panah"]
+        },
+        "result": {
+          "type": "string",
+          "enum": ["win", "loss"]
+        },
+        "kills": {
+          "type": "integer"
+        },
+        "deaths": {
+          "type": "integer"
+        },
+        "assists": {
+          "type": "integer"
+        },
+        "coinsEarned": {
+          "type": "integer"
+        },
+        "diamondsEarned": {
+          "type": "integer"
+        },
+        "durationSec": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "mode",
+        "spiritId",
+        "result",
+        "kills",
+        "deaths",
+        "assists",
+        "coinsEarned",
+        "diamondsEarned",
+        "durationSec",
+        "createdAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public ranked leaderboard entry without PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "rankTier": {
+          "type": "string",
+          "enum": ["Pahlawan", "Elit", "Master", "Grandmaster", "Epik", "Lagenda", "Mitos"]
+        },
+        "rankStars": {
+          "type": "integer"
+        },
+        "wins": {
+          "type": "integer"
+        },
+        "favoriteSpiritId": {
+          "type": "string",
+          "enum": ["guruh", "bayang", "bara", "benteng", "panah"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "rankTier",
+        "rankStars",
+        "wins",
+        "favoriteSpiritId",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/players/{playerId}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Owner-scoped player progression, currency, spirit upgrades, skins, and unlocked skills."
+    },
+    "/players/{playerId}/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchRecord" },
+      "description": "Subcollection of player's completed 5v5 matches."
+    },
+    "/leaderboard/{playerId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public ranked standings for signed-in players (contains no PII)."
+    }
+  }
+}

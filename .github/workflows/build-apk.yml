@@ -1,0 +1,166 @@
+name: Build Spirit Fighter Android APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21 (Android Gradle)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build web app (dist/)
+        run: npm run build
+
+      - name: Install Capacitor CLI & Android platform
+        run: npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+
+      - name: Ensure Android project exists & sync assets
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Lock landscape orientation, edge-to-edge fullscreen & camera permission
+        run: |
+          python3 - <<'EOF'
+          import os, re
+
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              manifest = f.read()
+
+          # Ensure INTERNET and CAMERA permissions exist
+          for perm in [
+              'android.permission.INTERNET',
+              'android.permission.CAMERA',
+          ]:
+              if perm not in manifest:
+                  manifest = manifest.replace(
+                      "<application",
+                      f'    <uses-permission android:name="{perm}" />\n\n    <application',
+                      1,
+                  )
+
+          # Force sensorLandscape orientation & fullscreen configChanges on MainActivity
+          if "android:screenOrientation=" in manifest:
+              manifest = re.sub(
+                  r'android:screenOrientation="[^"]*"',
+                  'android:screenOrientation="sensorLandscape"',
+                  manifest,
+              )
+          else:
+              manifest = manifest.replace(
+                  'android:name=".MainActivity"',
+                  'android:name=".MainActivity"\n            android:screenOrientation="sensorLandscape"',
+                  1,
+              )
+
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              f.write(manifest)
+
+          # Enable notch/cutout shortEdges & fullscreen theme in styles.xml
+          styles_path = "android/app/src/main/res/values/styles.xml"
+          if os.path.exists(styles_path):
+              with open(styles_path, "r", encoding="utf-8") as f:
+                  styles = f.read()
+              extra_items = (
+                  '        <item name="android:windowFullscreen">true</item>\n'
+                  '        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>\n'
+                  '        <item name="android:windowBackground">#090d16</item>\n'
+                  '        <item name="android:statusBarColor">@android:color/transparent</item>\n'
+                  '        <item name="android:navigationBarColor">@android:color/transparent</item>\n'
+              )
+              if "windowLayoutInDisplayCutoutMode" not in styles:
+                  styles = styles.replace("</style>", extra_items + "    </style>", 1)
+              with open(styles_path, "w", encoding="utf-8") as f:
+                  f.write(styles)
+
+          # Inject immersive sticky fullscreen edge-to-edge code into MainActivity.java
+          main_act = "android/app/src/main/java/com/spiritfighter/game/MainActivity.java"
+          if os.path.exists(main_act):
+              java_code = """\
+          package com.spiritfighter.game;
+
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.view.WindowManager;
+          import androidx.core.view.WindowCompat;
+          import androidx.core.view.WindowInsetsCompat;
+          import androidx.core.view.WindowInsetsControllerCompat;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  applyEdgeToEdgeFullscreen();
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) {
+                      applyEdgeToEdgeFullscreen();
+                  }
+              }
+
+              private void applyEdgeToEdgeFullscreen() {
+                  WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                      WindowManager.LayoutParams lp = getWindow().getAttributes();
+                      lp.layoutInDisplayCutoutMode =
+                          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                      getWindow().setAttributes(lp);
+                  }
+                  WindowInsetsControllerCompat controller =
+                      WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+                  if (controller != null) {
+                      controller.hide(WindowInsetsCompat.Type.systemBars());
+                      controller.setSystemBarsBehavior(
+                          WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                      );
+                  }
+              }
+          }
+          """
+              # Remove extra indentation
+              import textwrap
+              with open(main_act, "w", encoding="utf-8") as f:
+                  f.write(textwrap.dedent(java_code))
+          EOF
+
+      - name: Build Debug APK with Gradle
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Rename APK output
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk SpiritFighter-debug.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpiritFighter-APK
+          path: SpiritFighter-debug.apk
+          retention-days: 30

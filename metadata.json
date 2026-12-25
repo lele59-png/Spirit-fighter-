@@ -1,0 +1,6 @@
+{
+  "name": "Roh Penjaga: Arena Stand 5v5",
+  "description": "Pertarungan MOBA 5v5 gaya Mobile Legends dengan Roh Penjaga berinspirasikan JoJo, 3 skill seruan roh, naik taraf roh, serta mod Ranked, Classic, dan Training (Online & Offline).",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
