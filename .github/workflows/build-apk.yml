@@ -24,6 +24,12 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Cache stable debug keystore (prevents "App not installed" signature conflicts)
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: spirit-fighter-debug-keystore-v1
+
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
@@ -40,16 +46,162 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Lock landscape orientation, edge-to-edge fullscreen & camera permission
+      - name: Ensure stable debug.keystore exists
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            echo "Generating new persistent debug.keystore..."
+            keytool -genkeypair -v \
+              -keystore ~/.android/debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Spirit Fighter Debug,O=SpiritFighter,C=MY"
+          else
+            echo "Reusing cached debug.keystore (same APK signature across builds)."
+          fi
+
+      - name: Apply custom crimson-black Spirit Fighter APK icon & splash
+        run: |
+          set -e
+          SRC_ICON="resources/icon.png"
+          if [ ! -f "$SRC_ICON" ]; then
+            SRC_ICON="public/icon-512.png"
+          fi
+          if [ ! -f "$SRC_ICON" ]; then
+            SRC_ICON="src/assets/images/spirit_fighter_crimson_icon_1798203783713.jpg"
+          fi
+          test -f "$SRC_ICON" || { echo "ERROR: Source icon not found!"; exit 1; }
+          echo "Using APK icon source: $SRC_ICON"
+
+          if ! command -v convert >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
+          fi
+
+          RES_DIR="android/app/src/main/res"
+
+          # Remove default Capacitor vector launcher drawables and any stale .webp/.png launcher icons
+          rm -f "$RES_DIR"/drawable/ic_launcher_foreground.xml \
+                "$RES_DIR"/drawable-v24/ic_launcher_foreground.xml \
+                "$RES_DIR"/drawable/ic_launcher_background.xml \
+                "$RES_DIR"/drawable-v24/ic_launcher_background.xml \
+                "$RES_DIR"/mipmap-*/ic_launcher.webp \
+                "$RES_DIR"/mipmap-*/ic_launcher_round.webp \
+                "$RES_DIR"/mipmap-*/ic_launcher_foreground.webp \
+                "$RES_DIR"/mipmap-*/ic_launcher.png \
+                "$RES_DIR"/mipmap-*/ic_launcher_round.png \
+                "$RES_DIR"/mipmap-*/ic_launcher_foreground.png
+
+          # Write obsidian-black adaptive icon background color
+          mkdir -p "$RES_DIR/values"
+          cat > "$RES_DIR/values/ic_launcher_background.xml" <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#050507</color>
+          </resources>
+          XML
+
+          # Write adaptive icon XML definitions pointing to our custom foreground & background
+          mkdir -p "$RES_DIR/mipmap-anydpi-v26"
+          cat > "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml" <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background"/>
+              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+          </adaptive-icon>
+          XML
+          cp "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml" "$RES_DIR/mipmap-anydpi-v26/ic_launcher_round.xml"
+
+          # Generate legacy, round, and adaptive foreground mipmap PNGs for every density
+          for entry in \
+            "mipmap-mdpi:48:108" \
+            "mipmap-hdpi:72:162" \
+            "mipmap-xhdpi:96:216" \
+            "mipmap-xxhdpi:144:324" \
+            "mipmap-xxxhdpi:192:432"
+          do
+            DIR="${entry%%:*}"
+            REST="${entry#*:}"
+            ICON_SZ="${REST%%:*}"
+            FG_SZ="${REST#*:}"
+            FG_INNER=$(( FG_SZ * 72 / 100 ))
+            HALF=$(( ICON_SZ / 2 ))
+            mkdir -p "$RES_DIR/$DIR"
+
+            # Square legacy launcher icon
+            convert "$SRC_ICON" -resize "${ICON_SZ}x${ICON_SZ}^" -gravity center -extent "${ICON_SZ}x${ICON_SZ}" -depth 8 -strip "PNG24:$RES_DIR/$DIR/ic_launcher.png"
+
+            # Circular masked round launcher icon with true RGBA transparency
+            convert "$SRC_ICON" -resize "${ICON_SZ}x${ICON_SZ}^" -gravity center -extent "${ICON_SZ}x${ICON_SZ}" -alpha set \
+              \( -size "${ICON_SZ}x${ICON_SZ}" xc:black -fill white -draw "circle ${HALF},${HALF} ${HALF},1" \) \
+              -compose CopyOpacity -composite -depth 8 -strip "PNG32:$RES_DIR/$DIR/ic_launcher_round.png"
+
+            # Adaptive foreground icon (safe-zone padded so horns/flames are never cropped)
+            convert -size "${FG_SZ}x${FG_SZ}" xc:"#050507" \
+              \( "$SRC_ICON" -resize "${FG_INNER}x${FG_INNER}" \) \
+              -gravity center -composite -depth 8 -strip "PNG24:$RES_DIR/$DIR/ic_launcher_foreground.png"
+          done
+
+          # Replace any Capacitor default splash screens with obsidian-black + centered crimson icon
+          find "$RES_DIR" -name "splash.png" | while read -r splash_path; do
+            DIMS=$(identify -format "%wx%h" "$splash_path" 2>/dev/null || echo "1280x720")
+            SW="${DIMS%x*}"
+            SH="${DIMS#*x}"
+            MIN_DIM=$(( SW < SH ? SW : SH ))
+            LOGO_SZ=$(( MIN_DIM * 42 / 100 ))
+            convert -size "${SW}x${SH}" xc:"#050507" \
+              \( "$SRC_ICON" -resize "${LOGO_SZ}x${LOGO_SZ}" \) \
+              -gravity center -composite -depth 8 -strip "PNG24:$splash_path"
+          done
+
+      - name: Configure manifest, versionCode, signing (v1+v2), landscape fullscreen & camera permission
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
         run: |
           python3 - <<'EOF'
-          import os, re
+          import os, re, textwrap
 
+          build_num = int(os.environ.get("BUILD_NUMBER", "1") or "1")
+
+          # 1. Bump versionCode/versionName & enforce v1+v2 signing on debug build in app/build.gradle
+          gradle_path = "android/app/build.gradle"
+          if os.path.exists(gradle_path):
+              with open(gradle_path, "r", encoding="utf-8") as f:
+                  gradle = f.read()
+              gradle = re.sub(r'versionCode\s+\d+', f'versionCode {build_num}', gradle)
+              gradle = re.sub(r'versionName\s+"[^"]*"', f'versionName "1.0.{build_num}"', gradle)
+              # Ensure debug build enables both v1 and v2 signatures for compatibility across Android 5-15 & HyperOS/MIUI
+              if "signingConfigs" not in gradle and re.search(r'^\s*buildTypes\s*\{', gradle, re.M):
+                  debug_signing_block = textwrap.indent(
+                      textwrap.dedent("""\
+                      signingConfigs {
+                          debug {
+                              enableV1Signing true
+                              enableV2Signing true
+                          }
+                      }
+                      """),
+                      "    ",
+                  )
+                  gradle = re.sub(
+                      r'^(\s*buildTypes\s*\{)',
+                      debug_signing_block + "\n\\1",
+                      gradle,
+                      count=1,
+                      flags=re.M,
+                  )
+              with open(gradle_path, "w", encoding="utf-8") as f:
+                  f.write(gradle)
+              print(f"Updated app/build.gradle -> versionCode {build_num}, versionName 1.0.{build_num}")
+
+          # 2. Update AndroidManifest.xml (permissions, icons, sensorLandscape)
           manifest_path = "android/app/src/main/AndroidManifest.xml"
           with open(manifest_path, "r", encoding="utf-8") as f:
               manifest = f.read()
 
-          # Ensure INTERNET and CAMERA permissions exist
           for perm in [
               'android.permission.INTERNET',
               'android.permission.CAMERA',
@@ -61,7 +213,25 @@ jobs:
                       1,
                   )
 
-          # Force sensorLandscape orientation & fullscreen configChanges on MainActivity
+          # Ensure launcher icon attributes are explicitly set
+          if "android:icon=" in manifest:
+              manifest = re.sub(r'android:icon="[^"]*"', 'android:icon="@mipmap/ic_launcher"', manifest)
+          else:
+              manifest = manifest.replace(
+                  "<application",
+                  '<application\n        android:icon="@mipmap/ic_launcher"',
+                  1,
+              )
+          if "android:roundIcon=" in manifest:
+              manifest = re.sub(r'android:roundIcon="[^"]*"', 'android:roundIcon="@mipmap/ic_launcher_round"', manifest)
+          else:
+              manifest = manifest.replace(
+                  "<application",
+                  '<application\n        android:roundIcon="@mipmap/ic_launcher_round"',
+                  1,
+              )
+
+          # Force sensorLandscape orientation on MainActivity
           if "android:screenOrientation=" in manifest:
               manifest = re.sub(
                   r'android:screenOrientation="[^"]*"',
@@ -78,7 +248,7 @@ jobs:
           with open(manifest_path, "w", encoding="utf-8") as f:
               f.write(manifest)
 
-          # Enable notch/cutout shortEdges & fullscreen theme in styles.xml
+          # 3. Enable notch/cutout shortEdges & fullscreen obsidian-black theme in styles.xml
           styles_path = "android/app/src/main/res/values/styles.xml"
           if os.path.exists(styles_path):
               with open(styles_path, "r", encoding="utf-8") as f:
@@ -86,7 +256,7 @@ jobs:
               extra_items = (
                   '        <item name="android:windowFullscreen">true</item>\n'
                   '        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>\n'
-                  '        <item name="android:windowBackground">#090d16</item>\n'
+                  '        <item name="android:windowBackground">#050507</item>\n'
                   '        <item name="android:statusBarColor">@android:color/transparent</item>\n'
                   '        <item name="android:navigationBarColor">@android:color/transparent</item>\n'
               )
@@ -95,7 +265,7 @@ jobs:
               with open(styles_path, "w", encoding="utf-8") as f:
                   f.write(styles)
 
-          # Inject immersive sticky fullscreen edge-to-edge code into MainActivity.java
+          # 4. Inject immersive sticky fullscreen edge-to-edge code into MainActivity.java
           main_act = "android/app/src/main/java/com/spiritfighter/game/MainActivity.java"
           if os.path.exists(main_act):
               java_code = """\
@@ -143,8 +313,6 @@ jobs:
               }
           }
           """
-              # Remove extra indentation
-              import textwrap
               with open(main_act, "w", encoding="utf-8") as f:
                   f.write(textwrap.dedent(java_code))
           EOF
@@ -154,6 +322,17 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
+
+      - name: Verify APK signature & custom icons
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK" || { echo "ERROR: APK missing!"; exit 1; }
+          ls -lh "$APK"
+          unzip -l "$APK" | grep -E 'ic_launcher'
+          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose --print-certs "$APK"
+          fi
 
       - name: Rename APK output
         run: cp android/app/build/outputs/apk/debug/app-debug.apk SpiritFighter-debug.apk
