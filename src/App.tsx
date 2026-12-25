@@ -1,5 +1,5 @@
 import React, { Component, ErrorInfo, ReactNode, useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   Bot,
   Camera,
@@ -15,6 +15,7 @@ import {
   Shield,
   Sparkles,
   Trophy,
+  User as UserIcon,
   Users,
   Wifi,
   X,
@@ -22,11 +23,22 @@ import {
 import { BattleArenaView } from './components/BattleArenaView.tsx';
 import { CameraRegisterModal } from './components/CameraRegisterModal.tsx';
 import { GameIcon } from './components/GameIcon.tsx';
+import {
+  clearActiveLocalAccount,
+  InAppLoginModal,
+  loadActiveLocalAccount,
+  LocalAccountSession,
+} from './components/InAppLoginModal.tsx';
 import { LandscapeStage } from './components/LandscapeLockGuard.tsx';
 import { OnlineLobbyModal } from './components/OnlineLobbyModal.tsx';
+import { PlayerRegisterGate } from './components/PlayerRegisterGate.tsx';
+import { ProfileModal } from './components/ProfileModal.tsx';
 import { RosterUpgradeModal } from './components/RosterUpgradeModal.tsx';
+import { SpiritFacePortrait } from './components/SpiritFacePortrait.tsx';
+import { FaceRevealEvent, SpiritFaceRevealModal } from './components/SpiritFaceRevealModal.tsx';
+import { getAgeByYear, getSpiritFaceForm } from './data/spiritFaces.ts';
 import { getDiamondUpgradeCost, SPIRIT_LIST, SPIRITS } from './data/spirits.ts';
-import { auth, googleProvider, testFirestoreConnection } from './firebase.ts';
+import { auth, testFirestoreConnection } from './firebase.ts';
 import { soundSynth } from './game/soundSynth.ts';
 import { AppLanguage, LANGUAGE_LABELS, TRANSLATIONS } from './i18n/translations.ts';
 import {
@@ -66,7 +78,7 @@ class AppErrorBoundary extends Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="flex h-screen w-screen flex-col items-center justify-center bg-[#050507] p-6 text-center text-zinc-100">
+        <div className="flex h-full w-full flex-col items-center justify-center bg-[#050507] p-6 text-center text-zinc-100">
           <h1 className="font-display text-2xl font-bold text-red-500">Spirit Fighter</h1>
           <p className="mt-2 max-w-md text-sm text-zinc-300">
             Ralat aplikasi dikesan. Sila muat semula untuk menyambung semula.
@@ -98,15 +110,20 @@ function SpiritFighterApp() {
   const t = TRANSLATIONS[lang];
 
   const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [authLoading, setAuthLoading] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [localAccount, setLocalAccount] = useState<LocalAccountSession | null>(() =>
+    loadActiveLocalAccount(),
+  );
+  const [showInAppLogin, setShowInAppLogin] = useState(false);
   const [profile, setProfile] = useState<PlayerProgression>(() => loadLocalProfile());
   const [selectedMode, setSelectedMode] = useState<GameMode>('classic');
   const [connectionMode, setConnectionMode] = useState<ConnectionMode>('offline');
 
   const [showRoster, setShowRoster] = useState(false);
   const [showCameraRegister, setShowCameraRegister] = useState(false);
+  const [autoSummonAfterOnboarding, setAutoSummonAfterOnboarding] = useState(false);
+  const [showEditProfileGate, setShowEditProfileGate] = useState(false);
+  const [showProfile, setShowProfile] = useState(false);
+  const [faceRevealEvent, setFaceRevealEvent] = useState<FaceRevealEvent | null>(null);
   const [showOnlineLobby, setShowOnlineLobby] = useState(false);
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [copiedFriendId, setCopiedFriendId] = useState(false);
@@ -178,14 +195,12 @@ function SpiritFighterApp() {
     };
   }, [connectionMode]);
 
-  // Firebase Auth & connection test
+  // Optional Firebase Auth & cloud sync (players can play immediately without signing in)
   useEffect(() => {
     testFirestoreConnection();
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       setUser(fbUser);
-      setAuthReady(true);
       if (fbUser) {
-        setAuthError(null);
         try {
           const synced = await syncOrCreateCloudProfile(
             fbUser.uid,
@@ -195,28 +210,10 @@ function SpiritFighterApp() {
         } catch {
           // Keep local profile if cloud unavailable
         }
-      } else {
-        setScreen('title');
-        setShowOnlineLobby(false);
-        setShowRoster(false);
-        setShowCameraRegister(false);
-        setShowLeaderboard(false);
       }
     });
     return unsub;
   }, []);
-
-  const handleGoogleSignIn = useCallback(async () => {
-    setAuthLoading(true);
-    setAuthError(null);
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch {
-      setAuthError(t.loginErrorPopup);
-    } finally {
-      setAuthLoading(false);
-    }
-  }, [t.loginErrorPopup]);
 
   const updateAndSaveProfile = useCallback((updater: (prev: PlayerProgression) => PlayerProgression) => {
     setProfile((prev) => {
@@ -230,20 +227,73 @@ function SpiritFighterApp() {
     updateAndSaveProfile((prev) => ({ ...prev, selectedSpiritId: id }));
   };
 
+  const playerAge = getAgeByYear(profile.birthYear);
+  const canClaimAge18Free = playerAge === 18 && !profile.age18FreeUpgradeClaimed;
+
+  const handleCompleteRegistration = ({
+    displayName,
+    friendId,
+    birthYear,
+    avatarDataUrl,
+  }: {
+    displayName: string;
+    friendId: string;
+    birthYear: number;
+    age: number;
+    avatarDataUrl: string;
+  }) => {
+    setHeroAvatar(avatarDataUrl);
+    try {
+      localStorage.setItem('roh_penjaga_hero_avatar_v1', avatarDataUrl);
+    } catch {
+      // Ignore storage quota errors
+    }
+
+    const needsSpiritFirst = !profile.hasSpirit;
+
+    updateAndSaveProfile((prev) => ({
+      ...prev,
+      displayName,
+      friendId: prev.isRegistered ? prev.friendId : friendId,
+      birthYear,
+      isRegistered: true,
+    }));
+    setShowEditProfileGate(false);
+
+    if (needsSpiritFirst) {
+      soundSynth.playPurchase();
+      setAutoSummonAfterOnboarding(true);
+      setShowCameraRegister(true);
+    } else {
+      soundSynth.playPurchase();
+    }
+  };
+
   const handleUpgradeSpirit = (id: SpiritId) => {
     const level = profile.spiritLevels[id] || 1;
     if (level >= 10) return;
-    const cost = getDiamondUpgradeCost(level);
-    if (profile.diamonds < cost) return;
-    soundSynth.playPurchase();
+
+    const isFree = canClaimAge18Free;
+    const cost = isFree ? 0 : getDiamondUpgradeCost(level);
+    if (!isFree && profile.diamonds < cost) return;
+
+    const nextLevel = level + 1;
+    soundSynth.playUltimateBlast(id);
     updateAndSaveProfile((prev) => ({
       ...prev,
-      diamonds: prev.diamonds - cost,
+      diamonds: isFree ? prev.diamonds : prev.diamonds - cost,
+      age18FreeUpgradeClaimed: isFree ? true : Boolean(prev.age18FreeUpgradeClaimed),
       spiritLevels: {
         ...prev.spiritLevels,
-        [id]: (prev.spiritLevels[id] || 1) + 1,
+        [id]: nextLevel,
       },
     }));
+    setFaceRevealEvent({
+      spiritId: id,
+      oldLevel: level,
+      newLevel: nextLevel,
+      isFreeAge18: isFree,
+    });
   };
 
   const handleBuySkin = (spiritId: SpiritId, skinId: string, cost: number) => {
@@ -284,7 +334,10 @@ function SpiritFighterApp() {
   };
 
   const handleStartAction = () => {
-    if (!user) return;
+    if (!profile.hasSpirit) {
+      setShowCameraRegister(true);
+      return;
+    }
     if (connectionMode === 'online') {
       setShowOnlineLobby(true);
     } else {
@@ -336,9 +389,21 @@ function SpiritFighterApp() {
 
   const selectedSpirit = SPIRITS[profile.selectedSpiritId];
 
-  // Keyboard Enter/Space to start on Title Screen when authenticated and no modal open
+  // Keyboard Enter to start on Title Screen when registered and no modal open
   useEffect(() => {
-    if (!user || screen !== 'title' || showRoster || showCameraRegister || showOnlineLobby || showLeaderboard) return;
+    if (
+      !profile.isRegistered ||
+      screen !== 'title' ||
+      showRoster ||
+      showCameraRegister ||
+      showEditProfileGate ||
+      showProfile ||
+      faceRevealEvent ||
+      showOnlineLobby ||
+      showLeaderboard
+    ) {
+      return;
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'Enter') {
         handleStartAction();
@@ -348,109 +413,20 @@ function SpiritFighterApp() {
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  if (!authReady) {
+  // Mandatory 3-Step Onboarding Gate: 1. Photo (Import/Camera) -> 2. Name -> 3. Type Birth Year
+  if (!profile.isRegistered || showEditProfileGate) {
     return (
       <LandscapeStage>
-        <div className="flex h-full w-full flex-col items-center justify-center bg-[#050507] p-6 text-center">
-          <GameIcon size={64} />
-          <h1 className="mt-4 font-display text-2xl font-bold tracking-wider text-white">{t.gameTitle}</h1>
-          <p className="mt-2 text-sm text-red-400/90">{t.loginChecking}</p>
-        </div>
-      </LandscapeStage>
-    );
-  }
-
-  if (!user) {
-    return (
-      <LandscapeStage>
-        <div className="relative flex h-full w-full flex-col justify-between overflow-hidden bg-[#050507]">
-          {/* Illustrated Blood-Moon Arena Backdrop */}
-          <div className="pointer-events-none absolute inset-0">
-            <img
-              src={TITLE_BACKDROP_URL}
-              alt="Spirit Fighter 5v5 Arena"
-              referrerPolicy="no-referrer"
-              className="h-full w-full object-cover opacity-70"
-            />
-            <div className="absolute inset-0 bg-gradient-to-r from-[#050507]/95 via-[#090406]/65 to-[#050507]/95" />
-            <div className="crimson-vignette absolute inset-0" />
-          </div>
-
-          {/* Top Bar: Game Icon + Ping + Language Switcher */}
-          <div className="relative z-10 flex items-center justify-between gap-3 px-4 py-2.5 sm:px-6 sm:py-3.5">
-            <div className="flex items-center gap-3">
-              <GameIcon size={44} />
-              <div>
-                <h1 className="font-display text-2xl font-bold tracking-wide text-white drop-shadow-[0_2px_10px_rgba(220,38,38,0.65)]">
-                  {t.gameTitle}
-                </h1>
-                <div className="text-xs font-semibold text-red-400">{t.gameSubtitle}</div>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <span className="flex items-center gap-1 text-sm font-semibold text-emerald-400 font-mono-num">
-                <Wifi className="h-4 w-4" />
-                {connectionMode === 'offline' || !navigator.onLine ? '50 ms' : `${titlePingMs} ms`}
-              </span>
-              <div className="flex items-center gap-1.5 rounded-lg border border-red-900/60 bg-[#0d0709]/90 px-2.5 py-1.5">
-                <Globe className="h-3.5 w-3.5 text-red-400" />
-                <select
-                  aria-label={t.languageLabel}
-                  value={lang}
-                  onChange={(e) => setLang(e.target.value as AppLanguage)}
-                  className="bg-transparent text-xs font-semibold text-zinc-200 focus:outline-none cursor-pointer"
-                >
-                  {(Object.keys(LANGUAGE_LABELS) as AppLanguage[]).map((code) => (
-                    <option key={code} value={code} className="bg-[#0d0709] text-zinc-100">
-                      {LANGUAGE_LABELS[code]}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-          </div>
-
-          {/* Central Google Sign-In Gate Card */}
-          <div className="relative z-10 mx-auto flex w-full max-w-2xl items-center justify-center px-4">
-            <div className="crimson-panel flex w-full items-center gap-4 sm:gap-6 rounded-2xl border p-4 sm:p-6">
-              <div className="hidden shrink-0 sm:block">
-                <GameIcon size={96} />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-bold tracking-wider text-red-500">
-                  {t.gameSubtitle}
-                </div>
-                <h2 className="mt-1 font-display text-2xl font-bold text-white">
-                  {t.loginRequiredTitle}
-                </h2>
-                <p className="mt-2 text-sm leading-relaxed text-zinc-300">
-                  {t.loginRequiredDesc}
-                </p>
-
-                {authError && (
-                  <div className="mt-3 rounded-lg border border-red-500/50 bg-red-950/50 px-3 py-2 text-xs text-red-200">
-                    {authError}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  disabled={authLoading}
-                  onClick={handleGoogleSignIn}
-                  className="mt-5 inline-flex w-full items-center justify-center gap-2.5 rounded-xl bg-red-600 px-5 py-3.5 font-display text-base font-bold text-white shadow-xl shadow-red-950/90 hover:bg-red-500 active:scale-[0.99] transition-all disabled:opacity-60 cursor-pointer"
-                >
-                  <LogIn className="h-5 w-5" />
-                  <span>{authLoading ? t.loginChecking : t.loginGoogleCta}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className="relative z-10 px-6 py-3 text-center text-xs font-medium text-zinc-400">
-            {t.controlsHint}
-          </div>
-        </div>
+        <PlayerRegisterGate
+          initialName={profile.displayName}
+          initialBirthYear={profile.birthYear}
+          initialHeroAvatar={heroAvatar}
+          backdropUrl={TITLE_BACKDROP_URL}
+          canClose={Boolean(profile.isRegistered)}
+          age18AlreadyClaimed={Boolean(profile.age18FreeUpgradeClaimed)}
+          onClose={() => setShowEditProfileGate(false)}
+          onSubmit={handleCompleteRegistration}
+        />
       </LandscapeStage>
     );
   }
@@ -504,7 +480,7 @@ function SpiritFighterApp() {
       </div>
 
       {/* Top Perimeter Status Strip */}
-      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 px-3 py-2 sm:gap-4 sm:px-6 sm:py-3">
+      <div className="safe-pad relative z-10 flex flex-wrap items-center justify-between gap-1.5 sm:gap-3">
         {/* Brand Lockup using Crimson Oni Game Icon */}
         <div className="flex items-center gap-2 sm:gap-3">
           <GameIcon size={38} />
@@ -557,11 +533,25 @@ function SpiritFighterApp() {
             </select>
           </div>
 
-          {/* Google Account Cloud Sync */}
-          {user ? (
+          {/* Dedicated Profile Button */}
+          <button
+            type="button"
+            onClick={() => setShowProfile(true)}
+            className="flex items-center gap-1.5 rounded-lg border border-red-600/80 bg-red-950/60 px-3 py-2 text-xs font-bold text-red-100 hover:bg-red-900/70 cursor-pointer whitespace-nowrap"
+          >
+            <UserIcon className="h-3.5 w-3.5 text-red-400" />
+            <span>Profil</span>
+          </button>
+
+          {/* 100% In-App Account Login (Never opens external browser / Chrome!) */}
+          {user || localAccount ? (
             <button
               onClick={async () => {
-                await signOut(auth);
+                if (user) {
+                  await signOut(auth).catch(() => {});
+                }
+                clearActiveLocalAccount();
+                setLocalAccount(null);
                 setProfile(loadLocalProfile());
               }}
               className="flex items-center gap-1.5 rounded-lg border border-red-900/60 bg-[#12090c]/90 px-3 py-2 text-xs font-semibold text-zinc-200 hover:border-red-600/80 hover:bg-red-950/60 cursor-pointer whitespace-nowrap"
@@ -571,29 +561,33 @@ function SpiritFighterApp() {
             </button>
           ) : (
             <button
-              onClick={() => signInWithPopup(auth, googleProvider).catch(() => {})}
+              onClick={() => setShowInAppLogin(true)}
               className="flex items-center gap-1.5 rounded-lg border border-red-700/70 bg-[#12090c]/90 px-3 py-2 text-xs font-semibold text-white hover:border-red-500 cursor-pointer whitespace-nowrap"
             >
               <LogIn className="h-3.5 w-3.5 text-red-500" />
-              <span>{t.signInGoogle}</span>
+              <span>Log Masuk</span>
             </button>
           )}
         </div>
       </div>
 
       {/* Center Stage: Selected Guardian Spirit Face + 3 Modes + Play CTA */}
-      <div className="relative z-10 grid w-full flex-1 grid-cols-12 items-center gap-3 px-3 py-1 sm:gap-5 sm:px-6 overflow-y-auto">
+      <div className="relative z-10 grid min-h-0 w-full flex-1 grid-cols-12 items-center gap-2 px-2 py-1 sm:gap-4 sm:px-5 overflow-y-auto">
         {/* Left: Registered Hero + Selected Guardian Spirit Face Card */}
         <div className="col-span-5">
           <div className="crimson-panel overflow-hidden rounded-xl border">
             {/* Player Name + Friend ID Row */}
             <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-red-950/80 bg-[#070405]/95 px-3 py-2">
-              <div className="flex items-center gap-2.5">
+              <div
+                onClick={() => setShowProfile(true)}
+                title="Buka Profil Pemain"
+                className="flex items-center gap-2.5 cursor-pointer group"
+              >
                 {heroAvatar ? (
                   <img
                     src={heroAvatar}
                     alt={profile.displayName}
-                    className="h-9 w-9 rounded-full border border-red-500 object-cover"
+                    className="h-9 w-9 rounded-full border border-red-500 object-cover group-hover:scale-105 transition-transform"
                   />
                 ) : (
                   <div className="flex h-9 w-9 items-center justify-center rounded-full border border-red-900/70 bg-black text-red-400">
@@ -601,7 +595,20 @@ function SpiritFighterApp() {
                   </div>
                 )}
                 <div>
-                  <div className="text-xs font-bold text-white">{profile.displayName}</div>
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-white group-hover:text-red-200">
+                    <span>{profile.displayName}</span>
+                    {playerAge !== null && (
+                      <span
+                        className={`rounded border px-1.5 py-0.5 font-mono-num text-[10px] font-bold ${
+                          playerAge === 18
+                            ? 'border-yellow-500/60 bg-yellow-500/15 text-yellow-300'
+                            : 'border-red-900/70 bg-black/70 text-zinc-300'
+                        }`}
+                      >
+                        {playerAge} Thn
+                      </span>
+                    )}
+                  </div>
                   <div className="font-mono-num text-[11px] font-semibold text-red-400">
                     ID: {profile.friendId}
                   </div>
@@ -631,29 +638,50 @@ function SpiritFighterApp() {
             </div>
 
             <div className="flex items-center gap-3 p-2.5 sm:gap-4 sm:p-4">
-              <div className="h-16 w-16 sm:h-24 sm:w-24 shrink-0 overflow-hidden rounded-xl border-2 border-red-600 bg-black shadow-lg shadow-red-950/70">
-                <img
-                  src={selectedSpirit.portraitUrl}
-                  alt={selectedSpirit.name}
-                  referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover"
-                />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-[10px] sm:text-xs font-semibold text-red-400 truncate">
-                  {selectedSpirit.role} · {selectedSpirit.element} · Lv.
-                  {profile.spiritLevels[selectedSpirit.id] || 1}
+              {profile.hasSpirit ? (
+                <>
+                  <div className="h-16 w-16 sm:h-24 sm:w-24 shrink-0 overflow-hidden rounded-xl border-2 border-red-600 bg-black shadow-lg shadow-red-950/70">
+                    <SpiritFacePortrait
+                      spiritId={selectedSpirit.id}
+                      level={profile.spiritLevels[selectedSpirit.id] || 1}
+                      showBadge
+                      className="h-full w-full"
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[10px] sm:text-xs font-semibold text-red-400 truncate">
+                      {selectedSpirit.role} · {selectedSpirit.element} · Lv.
+                      {profile.spiritLevels[selectedSpirit.id] || 1}
+                    </div>
+                    <h2 className="font-display text-lg sm:text-2xl font-bold text-white truncate">
+                      {selectedSpirit.name}
+                    </h2>
+                    <div className="text-[11px] sm:text-xs font-semibold text-yellow-300/90 truncate">
+                      {getSpiritFaceForm(selectedSpirit.id, profile.spiritLevels[selectedSpirit.id] || 1).faceName}
+                    </div>
+                    <div className="text-[11px] sm:text-xs text-zinc-300 truncate">
+                      Pemanggil: {profile.displayName} ({selectedSpirit.fighterName})
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="flex w-full items-center gap-3">
+                  <div className="flex h-16 w-16 sm:h-24 sm:w-24 shrink-0 items-center justify-center rounded-xl border-2 border-dashed border-red-500/80 bg-black text-red-400">
+                    <Camera className="h-7 w-7" />
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-yellow-300">
+                      Langkah Wajib Sebelum Main
+                    </div>
+                    <h2 className="font-display text-base sm:text-xl font-bold text-white leading-tight">
+                      Belum Ada Spirit
+                    </h2>
+                    <p className="text-[11px] text-zinc-300">
+                      Dapatkan Spirit melalui kamera atau import gambar dahulu untuk membuka arena.
+                    </p>
+                  </div>
                 </div>
-                <h2 className="font-display text-lg sm:text-2xl font-bold text-white truncate">
-                  {selectedSpirit.name}
-                </h2>
-                <div className="text-[11px] sm:text-xs text-zinc-300 truncate">
-                  Pemanggil: {profile.displayName} ({selectedSpirit.fighterName})
-                </div>
-                <div className="mt-1 hidden sm:block text-xs text-zinc-400 line-clamp-2">
-                  {selectedSpirit.tagline}
-                </div>
-              </div>
+              )}
             </div>
 
             <div className="grid grid-cols-5 gap-1.5 border-t border-red-950/80 bg-[#070405]/95 p-2 sm:gap-2 sm:p-3">
@@ -661,18 +689,19 @@ function SpiritFighterApp() {
                 <button
                   key={sp.id}
                   onClick={() => handleSelectSpirit(sp.id)}
-                  title={sp.name}
+                  title={`${sp.name} (Lv.${profile.spiritLevels[sp.id] || 1})`}
                   className={`overflow-hidden rounded-lg border transition-all cursor-pointer ${
                     sp.id === profile.selectedSpiritId
                       ? 'border-red-500 scale-105 shadow-md shadow-red-950'
                       : 'border-zinc-800 opacity-65 hover:opacity-100 hover:border-red-800'
                   }`}
                 >
-                  <img
-                    src={sp.portraitUrl}
-                    alt={sp.name}
-                    referrerPolicy="no-referrer"
-                    className="aspect-square w-full object-cover"
+                  <SpiritFacePortrait
+                    spiritId={sp.id}
+                    level={profile.spiritLevels[sp.id] || 1}
+                    showBadge
+                    compact
+                    className="aspect-square w-full"
                   />
                 </button>
               ))}
@@ -755,13 +784,26 @@ function SpiritFighterApp() {
             </button>
           </div>
 
-          {/* Primary Start CTA */}
+          {/* Primary Start CTA (Locked until player obtains a Spirit!) */}
           <button
             onClick={handleStartAction}
-            className="flex w-full items-center justify-center gap-2 sm:gap-3 rounded-xl border border-red-400/50 bg-gradient-to-b from-red-600 to-red-800 py-3 sm:py-4 font-display text-base sm:text-xl font-bold tracking-wide text-white shadow-xl shadow-red-950/90 hover:from-red-500 hover:to-red-700 active:scale-[0.99] transition-all cursor-pointer"
+            className={`flex w-full items-center justify-center gap-2 sm:gap-3 rounded-xl border py-3 sm:py-4 font-display text-base sm:text-xl font-bold tracking-wide text-white shadow-xl active:scale-[0.99] transition-all cursor-pointer ${
+              profile.hasSpirit
+                ? 'border-red-400/50 bg-gradient-to-b from-red-600 to-red-800 shadow-red-950/90 hover:from-red-500 hover:to-red-700'
+                : 'border-yellow-400/70 bg-gradient-to-r from-red-800 via-red-600 to-amber-700 shadow-red-950 hover:from-red-700 hover:to-amber-600'
+            }`}
           >
-            <Play className="h-5 w-5 sm:h-6 sm:w-6 fill-current" />
-            <span>{t.startPlay}</span>
+            {profile.hasSpirit ? (
+              <>
+                <Play className="h-5 w-5 sm:h-6 sm:w-6 fill-current" />
+                <span>{t.startPlay}</span>
+              </>
+            ) : (
+              <>
+                <Camera className="h-5 w-5 sm:h-6 sm:w-6" />
+                <span>Dapatkan Spirit Dahulu (Kamera / Import)</span>
+              </>
+            )}
           </button>
         </div>
       </div>
@@ -776,8 +818,12 @@ function SpiritFighterApp() {
         <CameraRegisterModal
           initialName={profile.displayName}
           initialHeroAvatar={heroAvatar}
+          autoSummon={autoSummonAfterOnboarding}
           t={t}
-          onClose={() => setShowCameraRegister(false)}
+          onClose={() => {
+            setAutoSummonAfterOnboarding(false);
+            setShowCameraRegister(false);
+          }}
           onConfirmRegistration={({ displayName, friendId, spiritId, avatarDataUrl }) => {
             if (avatarDataUrl) {
               setHeroAvatar(avatarDataUrl);
@@ -787,13 +833,56 @@ function SpiritFighterApp() {
                 // Ignore storage quota errors
               }
             }
+            const prevLevel = profile.spiritLevels[spiritId] || 1;
+            const grantsFreeAge18 =
+              playerAge === 18 && !profile.age18FreeUpgradeClaimed && prevLevel < 10;
+            const nextLevel = grantsFreeAge18 ? prevLevel + 1 : prevLevel;
+
             updateAndSaveProfile((prev) => ({
               ...prev,
-              displayName,
-              friendId,
+              displayName: prev.isRegistered ? prev.displayName : displayName,
+              friendId: prev.isRegistered ? prev.friendId : friendId,
               selectedSpiritId: spiritId,
+              hasSpirit: true,
+              age18FreeUpgradeClaimed: grantsFreeAge18
+                ? true
+                : Boolean(prev.age18FreeUpgradeClaimed),
+              spiritLevels: grantsFreeAge18
+                ? {
+                    ...prev.spiritLevels,
+                    [spiritId]: Math.min(10, (prev.spiritLevels[spiritId] || 1) + 1),
+                  }
+                : prev.spiritLevels,
             }));
+            setAutoSummonAfterOnboarding(false);
             setShowCameraRegister(false);
+
+            if (grantsFreeAge18) {
+              soundSynth.playUltimateBlast(spiritId);
+              setFaceRevealEvent({
+                spiritId,
+                oldLevel: prevLevel,
+                newLevel: nextLevel,
+                isFreeAge18: true,
+              });
+            }
+          }}
+        />
+      )}
+
+      {showProfile && (
+        <ProfileModal
+          profile={profile}
+          heroAvatar={heroAvatar}
+          onClose={() => setShowProfile(false)}
+          onEditProfile={() => {
+            setShowProfile(false);
+            setShowEditProfileGate(true);
+          }}
+          onOpenSummonSpirit={() => {
+            setShowProfile(false);
+            setAutoSummonAfterOnboarding(false);
+            setShowCameraRegister(true);
           }}
         />
       )}
@@ -828,21 +917,27 @@ function SpiritFighterApp() {
       )}
 
       {showLeaderboard && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/85 p-4">
-          <div className="crimson-panel w-full max-w-lg rounded-xl border p-6">
-            <div className="flex items-center justify-between border-b border-red-950/80 pb-3">
-              <h3 className="font-display text-xl font-bold text-white">{t.leaderboard}</h3>
+        <div
+          className="safe-pad fixed inset-0 z-40 flex items-center justify-center bg-black/85"
+          onClick={() => setShowLeaderboard(false)}
+        >
+          <div
+            className="crimson-panel relative flex max-h-full w-full max-w-lg flex-col overflow-hidden rounded-xl border p-4 sm:p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-red-950/80 pb-3 shrink-0">
+              <h3 className="font-display text-lg sm:text-xl font-bold text-white">{t.leaderboard}</h3>
               <button
                 onClick={() => setShowLeaderboard(false)}
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-red-900/60 bg-black/70 text-zinc-200 hover:bg-red-950 cursor-pointer"
+                className="flex h-9 w-9 items-center justify-center rounded-full border-2 border-red-300/80 bg-red-600 text-white hover:bg-red-500 cursor-pointer"
               >
-                <X className="h-4 w-4" />
+                <X className="h-4 w-4 stroke-[2.8]" />
               </button>
             </div>
-            <div className="mt-4 space-y-2">
+            <div className="mt-3 min-h-0 flex-1 space-y-2 overflow-y-auto">
               {!user ? (
                 <div className="py-6 text-center text-sm text-zinc-400">
-                  Log masuk dengan Google untuk melihat dan menyertai Carta Ranked global.
+                  Log masuk melalui akaun awan dalam aplikasi untuk menyertai Carta Ranked global.
                 </div>
               ) : leaderboardRows.length === 0 ? (
                 <div className="py-6 text-center text-sm text-zinc-400">
@@ -880,6 +975,33 @@ function SpiritFighterApp() {
             </div>
           </div>
         </div>
+      )}
+
+      {faceRevealEvent && (
+        <SpiritFaceRevealModal
+          event={faceRevealEvent}
+          onClose={() => setFaceRevealEvent(null)}
+        />
+      )}
+
+      {showInAppLogin && (
+        <InAppLoginModal
+          currentDisplayName={profile.displayName}
+          onClose={() => setShowInAppLogin(false)}
+          onFirebaseSuccess={(fbUser) => {
+            setUser(fbUser);
+            setShowInAppLogin(false);
+          }}
+          onLocalAccountSuccess={async (session) => {
+            setLocalAccount(session);
+            if (session.displayName) {
+              const updated = { ...profile, displayName: session.displayName };
+              setProfile(updated);
+              await persistProfileUpdate(updated);
+            }
+            setShowInAppLogin(false);
+          }}
+        />
       )}
       </div>
     </LandscapeStage>

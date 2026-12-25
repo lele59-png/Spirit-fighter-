@@ -12,11 +12,13 @@ import {
   Swords,
   X,
 } from 'lucide-react';
+import { getAgeByYear, getSpiritFaceForm } from '../data/spiritFaces.ts';
 import { getDiamondUpgradeCost, SPIRIT_LIST, SPIRITS } from '../data/spirits.ts';
 import { soundSynth } from '../game/soundSynth.ts';
 import { UITranslations } from '../i18n/translations.ts';
 import { PlayerProgression, SpiritId } from '../types/game.ts';
 import { SimulatorAction, SkinSkillSimulator3D } from './SkinSkillSimulator3D.tsx';
+import { SpiritFacePortrait } from './SpiritFacePortrait.tsx';
 
 interface RosterUpgradeModalProps {
   profile: PlayerProgression;
@@ -42,10 +44,13 @@ export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
   onToggleLatestSkill,
 }) => {
   const [activeId, setActiveId] = useState<SpiritId>(profile.selectedSpiritId);
-  const [failedPortraits, setFailedPortraits] = useState<Record<string, boolean>>({});
   const spirit = SPIRITS[activeId];
   const level = profile.spiritLevels[activeId] || 1;
-  const upgradeCost = getDiamondUpgradeCost(level);
+  const currentFace = getSpiritFaceForm(activeId, level);
+  const nextFace = level < 10 ? getSpiritFaceForm(activeId, level + 1) : null;
+  const playerAge = getAgeByYear(profile.birthYear);
+  const canClaimAge18Free = playerAge === 18 && !profile.age18FreeUpgradeClaimed;
+  const upgradeCost = canClaimAge18Free ? 0 : getDiamondUpgradeCost(level);
   const isMaxLevel = level >= 10;
   const equippedSkinId = profile.equippedSkins[activeId] || spirit.skins[0].id;
   const [previewSkinId, setPreviewSkinId] = useState<string>(equippedSkinId);
@@ -57,6 +62,14 @@ export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
     setSimAction('idle');
     setSimTriggerId((c) => c + 1);
   }, [activeId, profile.equippedSkins]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const previewSkin = spirit.skins.find((s) => s.id === previewSkinId) || spirit.skins[0];
   const latestSkillUnlocked = profile.unlockedSkills.includes(spirit.latestSkill.id);
@@ -85,35 +98,45 @@ export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
             : null;
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/85 p-3 sm:p-4">
-      <div className="crimson-panel relative flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border">
+    <div
+      className="safe-pad fixed inset-0 z-40 flex items-center justify-center bg-black/85"
+      onClick={onClose}
+    >
+      <div
+        className="crimson-panel relative flex max-h-full w-full max-w-6xl flex-col overflow-hidden rounded-xl border"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Prominent Fixed Crimson X Exit Button (always visible on every screen size) */}
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Tutup / Keluar"
+          title="Keluar"
+          className="absolute right-2.5 top-2.5 z-30 flex h-10 w-10 items-center justify-center rounded-full border-2 border-red-300/80 bg-red-600 text-white shadow-xl shadow-red-950/90 hover:bg-red-500 active:scale-95 transition-all cursor-pointer"
+        >
+          <X className="h-5 w-5 stroke-[2.8]" />
+        </button>
+
         {/* Top Bar */}
-        <div className="flex items-center justify-between border-b border-red-950/80 px-5 py-3.5">
-          <div>
-            <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-red-950/80 px-4 py-3 pr-16 sm:px-5 sm:py-3.5 sm:pr-16">
+          <div className="min-w-0">
+            <h2 className="font-display text-lg sm:text-2xl font-bold text-white truncate">
               {t.spiritRosterTitle}
             </h2>
-            <p className="mt-0.5 text-xs sm:text-sm text-zinc-400">{t.spiritHelperNote}</p>
+            <p className="mt-0.5 text-[11px] sm:text-sm text-zinc-400 truncate">
+              {t.spiritHelperNote}
+            </p>
           </div>
-          <div className="flex items-center gap-4">
-            <div className="flex items-center gap-3 text-xs sm:text-sm font-semibold">
-              <span className="flex items-center gap-1.5 text-zinc-100 font-mono-num">
-                <Coins className="h-4 w-4 text-red-400" />
-                {profile.coins.toLocaleString()} {t.coinsLabel}
-              </span>
-              <span className="text-red-900">·</span>
-              <span className="flex items-center gap-1.5 text-red-300 font-mono-num">
-                <Gem className="h-4 w-4 text-red-500" />
-                {profile.diamonds.toLocaleString()} {t.diamondsLabel}
-              </span>
-            </div>
-            <button
-              onClick={onClose}
-              aria-label={t.back}
-              className="flex h-9 w-9 items-center justify-center rounded-lg border border-red-900/60 bg-black/70 text-zinc-200 hover:bg-red-950/70 transition-colors cursor-pointer"
-            >
-              <X className="h-5 w-5" />
-            </button>
+          <div className="flex items-center gap-3 text-xs sm:text-sm font-semibold shrink-0">
+            <span className="flex items-center gap-1.5 text-zinc-100 font-mono-num">
+              <Coins className="h-4 w-4 text-red-400" />
+              {profile.coins.toLocaleString()} {t.coinsLabel}
+            </span>
+            <span className="text-red-900">·</span>
+            <span className="flex items-center gap-1.5 text-red-300 font-mono-num">
+              <Gem className="h-4 w-4 text-red-500" />
+              {profile.diamonds.toLocaleString()} {t.diamondsLabel}
+            </span>
           </div>
         </div>
 
@@ -137,19 +160,13 @@ export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
                 }`}
               >
                 <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-red-900/60 bg-black">
-                  {!failedPortraits[sp.id] ? (
-                    <img
-                      src={sp.portraitUrl}
-                      alt={sp.name}
-                      referrerPolicy="no-referrer"
-                      onError={() => setFailedPortraits((p) => ({ ...p, [sp.id]: true }))}
-                      className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center bg-zinc-900 text-red-400 font-display font-bold">
-                      {sp.name.slice(0, 2)}
-                    </div>
-                  )}
+                  <SpiritFacePortrait
+                    spiritId={sp.id}
+                    level={spLevel}
+                    showBadge
+                    compact
+                    className="h-full w-full transition-transform duration-200 group-hover:scale-105"
+                  />
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-1">
@@ -168,34 +185,30 @@ export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
         </div>
 
         {/* Detail Content */}
-        <div className="grid flex-1 grid-cols-1 gap-5 overflow-y-auto p-5 lg:grid-cols-12">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto p-3 sm:p-5 lg:grid-cols-12">
           {/* Left Column: Face Portrait + Stats + Diamond Upgrade */}
           <div className="flex flex-col gap-4 lg:col-span-4">
             <div className="overflow-hidden rounded-xl border border-red-950/90 bg-[#0d0709]">
               <div className="relative aspect-[4/3] w-full overflow-hidden bg-black">
-                {!failedPortraits[spirit.id] ? (
-                  <img
-                    src={spirit.portraitUrl}
-                    alt={spirit.name}
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  <div className="flex h-full w-full items-center justify-center bg-zinc-950 font-display text-3xl text-red-500">
-                    {spirit.name}
-                  </div>
-                )}
-                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/60 to-transparent p-3.5">
+                <SpiritFacePortrait
+                  spiritId={spirit.id}
+                  level={level}
+                  showBadge
+                  className="h-full w-full"
+                />
+                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/65 to-transparent p-3.5">
                   <div className="text-[11px] font-medium text-red-400">
                     {spirit.element} · {spirit.lane}
                   </div>
                   <h3 className="font-display text-xl font-bold text-white">{spirit.name}</h3>
-                  <div className="text-xs text-zinc-300">Pemanggil: {spirit.fighterName}</div>
+                  <div className="text-xs font-semibold text-yellow-300">
+                    Wajah Lv.{level}: {currentFace.faceName}
+                  </div>
                 </div>
               </div>
 
               <div className="space-y-3 p-4">
-                <p className="text-xs leading-relaxed text-zinc-300">{spirit.tagline}</p>
+                <p className="text-xs leading-relaxed text-zinc-300">{currentFace.trait}</p>
 
                 <div className="grid grid-cols-3 gap-2 border-t border-red-950/80 pt-3 text-center">
                   <div>
@@ -218,21 +231,85 @@ export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
                   </div>
                 </div>
 
-                {/* Upgrade with Diamond Button */}
+                {/* Next Face Preview */}
+                {nextFace && (
+                  <div className="flex items-center gap-3 rounded-lg border border-red-900/70 bg-[#070405] p-2.5">
+                    <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-yellow-500/50">
+                      <SpiritFacePortrait
+                        spiritId={activeId}
+                        level={level + 1}
+                        showBadge
+                        compact
+                        className="h-full w-full"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-yellow-300">
+                        Muka Baru Seterusnya (Lv.{level + 1})
+                      </div>
+                      <div className="truncate text-xs font-bold text-white">
+                        {nextFace.faceName}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Upgrade Button (Free at Age 18 or Diamond) */}
                 <button
-                  disabled={isMaxLevel || profile.diamonds < upgradeCost}
+                  disabled={isMaxLevel || (!canClaimAge18Free && profile.diamonds < upgradeCost)}
                   onClick={() => onUpgradeSpirit(activeId)}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-red-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-red-500 disabled:cursor-not-allowed disabled:bg-zinc-900 disabled:text-zinc-500 transition-colors cursor-pointer whitespace-nowrap"
+                  className={`flex w-full items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-bold text-white disabled:cursor-not-allowed disabled:bg-zinc-900 disabled:text-zinc-500 transition-colors cursor-pointer whitespace-nowrap ${
+                    canClaimAge18Free && !isMaxLevel
+                      ? 'bg-gradient-to-r from-red-600 to-amber-600 hover:from-red-500 hover:to-amber-500 shadow-lg shadow-red-950'
+                      : 'bg-red-600 hover:bg-red-500'
+                  }`}
                 >
                   <ArrowUpCircle className="h-4 w-4" />
                   {isMaxLevel ? (
                     <span>{t.maxLevel}</span>
+                  ) : canClaimAge18Free ? (
+                    <span>PERCUMA (Umur 18) · Muka Baru!</span>
                   ) : (
                     <span className="font-mono-num">
                       {t.upgradeWithDiamond} ({upgradeCost} {t.diamondsLabel})
                     </span>
                   )}
                 </button>
+
+                {/* All 10 Evolved Face Slots */}
+                <div className="border-t border-red-950/80 pt-3">
+                  <div className="mb-2 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                    Koleksi 10 Muka Evolusi ({level}/10 Terbuka)
+                  </div>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {Array.from({ length: 10 }, (_, idx) => {
+                      const lv = idx + 1;
+                      const unlockedFace = lv <= level;
+                      const fInfo = getSpiritFaceForm(activeId, lv);
+                      return (
+                        <div
+                          key={lv}
+                          title={`Lv.${lv}: ${fInfo.faceName}${unlockedFace ? ' (Terbuka)' : ' (Terkunci)'}`}
+                          className={`relative overflow-hidden rounded-md border ${
+                            lv === level
+                              ? 'border-yellow-400'
+                              : unlockedFace
+                                ? 'border-red-700/80'
+                                : 'border-zinc-800 opacity-40 grayscale'
+                          }`}
+                        >
+                          <SpiritFacePortrait
+                            spiritId={activeId}
+                            level={lv}
+                            showBadge
+                            compact
+                            className="aspect-square w-full"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -262,6 +339,7 @@ export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
                   <SkinSkillSimulator3D
                     spiritId={activeId}
                     skinId={previewSkin.id}
+                    spiritLevel={level}
                     action={simAction}
                     actionTriggerId={simTriggerId}
                   />

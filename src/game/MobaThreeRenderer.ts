@@ -37,6 +37,7 @@ interface HeroVisual {
   dustTimer: number;
   standEmberTimer: number;
   wasStandVisible: boolean;
+  spiritLevel: number;
 }
 
 interface TowerVisual {
@@ -621,6 +622,7 @@ export class MobaThreeRenderer {
           h.spiritId,
           skin.standPrimary,
           skin.standEmissive,
+          h.spiritLevel,
         );
         standRig.group.visible = false;
 
@@ -698,8 +700,23 @@ export class MobaThreeRenderer {
           dustTimer: 0,
           standEmberTimer: 0,
           wasStandVisible: false,
+          spiritLevel: h.spiritLevel,
         };
         this.heroVisuals.set(h.id, vis);
+      } else if (vis.spiritLevel !== h.spiritLevel) {
+        const spirit = SPIRITS[h.spiritId];
+        const skin = spirit.skins.find((s) => s.id === h.skinId) || spirit.skins[0];
+        const wasVisible = vis.standRig.group.visible;
+        vis.root.remove(vis.standRig.group);
+        vis.standRig = buildArticulatedStandRig(
+          h.spiritId,
+          skin.standPrimary,
+          skin.standEmissive,
+          h.spiritLevel,
+        );
+        vis.standRig.group.visible = wasVisible;
+        vis.root.add(vis.standRig.group);
+        vis.spiritLevel = h.spiritLevel;
       }
 
       if (h.respawnTimer > 0) {

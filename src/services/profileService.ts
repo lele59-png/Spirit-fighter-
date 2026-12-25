@@ -76,6 +76,10 @@ export function createDefaultProfile(uid = 'offline_player', displayName = 'Pema
       benteng: false,
       panah: false,
     },
+    isRegistered: false,
+    hasSpirit: false,
+    birthYear: null,
+    age18FreeUpgradeClaimed: false,
   };
 }
 
@@ -94,6 +98,10 @@ export function loadLocalProfile(): PlayerProgression {
       ...parsed,
       displayName: name,
       friendId,
+      isRegistered: Boolean(parsed.isRegistered),
+      hasSpirit: Boolean(parsed.hasSpirit),
+      birthYear: typeof parsed.birthYear === 'number' ? parsed.birthYear : null,
+      age18FreeUpgradeClaimed: Boolean(parsed.age18FreeUpgradeClaimed),
       spiritLevels: { ...defaults.spiritLevels, ...(parsed.spiritLevels || {}) },
       equippedSkins: { ...defaults.equippedSkins, ...(parsed.equippedSkins || {}) },
       equippedAltSkills: {
@@ -135,6 +143,17 @@ export function saveLocalMatch(record: MatchSummaryRecord): MatchSummaryRecord[]
   return next;
 }
 
+function stripLocalOnlyFields(profile: PlayerProgression) {
+  const {
+    isRegistered: _isRegistered,
+    hasSpirit: _hasSpirit,
+    birthYear: _birthYear,
+    age18FreeUpgradeClaimed: _claimed,
+    ...cloudSafe
+  } = profile;
+  return cloudSafe;
+}
+
 export async function syncOrCreateCloudProfile(
   uid: string,
   displayName: string,
@@ -142,11 +161,12 @@ export async function syncOrCreateCloudProfile(
   const path = `players/${uid}`;
   const docRef = doc(db, 'players', uid);
   const safeName = (displayName || 'Pemanggil').slice(0, 60);
+  const local = loadLocalProfile();
   try {
     const snap = await getDoc(docRef);
     if (snap.exists()) {
       const data = snap.data();
-      const resolvedName = String(data.displayName || safeName);
+      const resolvedName = String(local.isRegistered ? local.displayName : data.displayName || safeName);
       const merged: PlayerProgression = {
         ...createDefaultProfile(uid, resolvedName),
         uid,
@@ -178,26 +198,29 @@ export async function syncOrCreateCloudProfile(
           ...createDefaultProfile().equippedAltSkills,
           ...(data.equippedAltSkills || {}),
         },
+        isRegistered: local.isRegistered,
+        hasSpirit: local.hasSpirit,
+        birthYear: local.birthYear,
+        age18FreeUpgradeClaimed: local.age18FreeUpgradeClaimed,
       };
       saveLocalProfile(merged);
       return merged;
     }
 
-    const local = loadLocalProfile();
     const initial: PlayerProgression = {
       ...local,
       uid,
-      displayName: safeName,
-      friendId: generatePlayerFriendId(safeName, local.friendId),
+      displayName: local.isRegistered ? local.displayName : safeName,
+      friendId: generatePlayerFriendId(local.isRegistered ? local.displayName : safeName, local.friendId),
     };
     await setDoc(docRef, {
-      ...initial,
+      ...stripLocalOnlyFields(initial),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
     await setDoc(doc(db, 'leaderboard', uid), {
       uid,
-      displayName: safeName,
+      displayName: initial.displayName,
       rankTier: initial.rankTier,
       rankStars: initial.rankStars,
       wins: initial.wins,

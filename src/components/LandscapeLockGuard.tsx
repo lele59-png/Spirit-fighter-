@@ -14,8 +14,14 @@ type OrientationWithLock = ScreenOrientation & {
  */
 export const LandscapeStage: React.FC<LandscapeStageProps> = ({ children }) => {
   const [viewport, setViewport] = useState(() => ({
-    w: typeof window !== 'undefined' ? window.visualViewport?.width ?? window.innerWidth : 1280,
-    h: typeof window !== 'undefined' ? window.visualViewport?.height ?? window.innerHeight : 720,
+    w:
+      typeof window !== 'undefined'
+        ? Math.max(window.innerWidth, Math.ceil(window.visualViewport?.width ?? 0))
+        : 1280,
+    h:
+      typeof window !== 'undefined'
+        ? Math.max(window.innerHeight, Math.ceil(window.visualViewport?.height ?? 0))
+        : 720,
   }));
 
   const isPortrait = viewport.h > viewport.w;
@@ -32,12 +38,16 @@ export const LandscapeStage: React.FC<LandscapeStageProps> = ({ children }) => {
       }
     };
 
+    let lastW = 0;
+    let lastH = 0;
     const updateViewport = () => {
-      const vw = Math.ceil(window.visualViewport?.width ?? window.innerWidth);
-      const vh = Math.ceil(window.visualViewport?.height ?? window.innerHeight);
+      const vw = Math.max(window.innerWidth, Math.ceil(window.visualViewport?.width ?? 0));
+      const vh = Math.max(window.innerHeight, Math.ceil(window.visualViewport?.height ?? 0));
+      if (vw === lastW && vh === lastH) return;
+      lastW = vw;
+      lastH = vh;
       setViewport({ w: vw, h: vh });
       document.documentElement.dataset.forceLandscape = vh > vw ? 'true' : 'false';
-      window.dispatchEvent(new Event('resize'));
     };
 
     updateViewport();
@@ -47,6 +57,7 @@ export const LandscapeStage: React.FC<LandscapeStageProps> = ({ children }) => {
       updateViewport();
       attemptSilentOrientationLock();
       window.setTimeout(updateViewport, 120);
+      window.setTimeout(updateViewport, 350);
     };
 
     window.addEventListener('resize', updateViewport);
@@ -76,7 +87,7 @@ export const LandscapeStage: React.FC<LandscapeStageProps> = ({ children }) => {
             transform: 'translate(-50%, -50%) rotate(90deg)',
             transformOrigin: 'center center',
           }}
-          className="overflow-hidden bg-[#050507]"
+          className="safe-pad-stage overflow-hidden bg-[#050507]"
         >
           {children}
         </div>

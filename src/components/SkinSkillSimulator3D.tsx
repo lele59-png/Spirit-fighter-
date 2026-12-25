@@ -24,6 +24,7 @@ export type SimulatorAction =
 interface SkinSkillSimulator3DProps {
   spiritId: SpiritId;
   skinId: string;
+  spiritLevel?: number;
   action: SimulatorAction;
   actionTriggerId: number;
 }
@@ -46,6 +47,7 @@ function detectSoftwareWebGL(): boolean {
 export const SkinSkillSimulator3D: React.FC<SkinSkillSimulator3DProps> = ({
   spiritId,
   skinId,
+  spiritLevel = 1,
   action,
   actionTriggerId,
 }) => {
@@ -54,6 +56,7 @@ export const SkinSkillSimulator3D: React.FC<SkinSkillSimulator3DProps> = ({
   const stateRef = useRef({
     spiritId,
     skinId,
+    spiritLevel,
     action,
     actionTriggerId,
     yaw: 0.35,
@@ -64,6 +67,7 @@ export const SkinSkillSimulator3D: React.FC<SkinSkillSimulator3DProps> = ({
 
   stateRef.current.spiritId = spiritId;
   stateRef.current.skinId = skinId;
+  stateRef.current.spiritLevel = spiritLevel;
   stateRef.current.action = action;
   if (stateRef.current.actionTriggerId !== actionTriggerId) {
     stateRef.current.actionTriggerId = actionTriggerId;
@@ -204,8 +208,8 @@ export const SkinSkillSimulator3D: React.FC<SkinSkillSimulator3DProps> = ({
       mats.forEach((m) => m.dispose());
     };
 
-    const rebuildRigIfNeeded = (spId: SpiritId, skId: string) => {
-      const nextKey = `${spId}:${skId}`;
+    const rebuildRigIfNeeded = (spId: SpiritId, skId: string, spLevel: number) => {
+      const nextKey = `${spId}:${skId}:${spLevel}`;
       if (loadedKey === nextKey) return;
       loadedKey = nextKey;
 
@@ -218,7 +222,7 @@ export const SkinSkillSimulator3D: React.FC<SkinSkillSimulator3DProps> = ({
       const spirit = SPIRITS[spId];
       const skin = spirit.skins.find((s) => s.id === skId) || spirit.skins[0];
       fighterRig = buildArticulatedFighterRig(skin.fighterPrimary, skin.fighterTrim, 'blue');
-      standRig = buildArticulatedStandRig(spId, skin.standPrimary, skin.standEmissive);
+      standRig = buildArticulatedStandRig(spId, skin.standPrimary, skin.standEmissive, spLevel);
 
       fighterRig.group.position.set(0, 0, 0.35);
       standRig.group.position.set(-1.15, 0.15, -0.95);
@@ -295,7 +299,7 @@ export const SkinSkillSimulator3D: React.FC<SkinSkillSimulator3DProps> = ({
 
       const cur = stateRef.current;
       cur.simTimer += dt;
-      rebuildRigIfNeeded(cur.spiritId, cur.skinId);
+      rebuildRigIfNeeded(cur.spiritId, cur.skinId, cur.spiritLevel);
 
       if (!cur.dragging && cur.action === 'idle') {
         cur.yaw += dt * 0.45;

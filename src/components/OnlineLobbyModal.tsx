@@ -162,33 +162,34 @@ export const OnlineLobbyModal: React.FC<OnlineLobbyModalProps> = ({
   const isHost = room?.hostId === localIdRef.current;
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/85 p-4">
-      <div className="crimson-panel flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border">
+    <div className="safe-pad fixed inset-0 z-40 flex items-center justify-center bg-black/85">
+      <div className="crimson-panel relative flex max-h-full w-full max-w-5xl flex-col overflow-hidden rounded-xl border">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={t.back}
+          title="Keluar"
+          className="absolute right-2.5 top-2.5 z-30 flex h-9 w-9 items-center justify-center rounded-full border-2 border-red-300/80 bg-red-600 text-white shadow-xl shadow-red-950 hover:bg-red-500 active:scale-95 transition-all cursor-pointer"
+        >
+          <X className="h-5 w-5 stroke-[2.8]" />
+        </button>
+
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-red-950/80 px-6 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-red-950/80 px-4 py-3 pr-14 sm:px-6">
           <div>
-            <h2 className="font-display text-2xl font-bold text-white">{t.lobbyTitle}</h2>
-            <p className="mt-0.5 text-xs text-zinc-400">
+            <h2 className="font-display text-lg sm:text-2xl font-bold text-white">{t.lobbyTitle}</h2>
+            <p className="mt-0.5 text-[11px] sm:text-xs text-zinc-400">
               {mode.toUpperCase()} 5v5 · {t.botBackfillHint}
             </p>
           </div>
-          <div className="flex items-center gap-4">
-            <div className="flex items-center gap-1.5 text-xs font-semibold font-mono-num text-emerald-400">
-              <Wifi className="h-4 w-4" />
-              <span>{wsConnected ? `${pingMs} ms` : '50 ms'}</span>
-            </div>
-            <button
-              onClick={onClose}
-              aria-label={t.back}
-              className="flex h-10 w-10 items-center justify-center rounded-lg border border-red-900/60 bg-black/70 text-zinc-200 hover:bg-red-950/70 cursor-pointer"
-            >
-              <X className="h-5 w-5" />
-            </button>
+          <div className="flex items-center gap-1.5 text-xs font-semibold font-mono-num text-emerald-400">
+            <Wifi className="h-4 w-4" />
+            <span>{wsConnected ? `${pingMs} ms` : '50 ms'}</span>
           </div>
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-6">
+        <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-5">
           {errorMsg && (
             <div className="mb-4 rounded-lg border border-red-500/40 bg-red-950/30 px-4 py-2.5 text-sm text-red-300">
               {errorMsg}

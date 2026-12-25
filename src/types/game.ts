@@ -82,6 +82,10 @@ export interface PlayerProgression {
   equippedSkins: Record<SpiritId, string>;
   unlockedSkills: string[];
   equippedAltSkills: Record<SpiritId, boolean>;
+  isRegistered?: boolean;
+  hasSpirit?: boolean;
+  birthYear?: number | null;
+  age18FreeUpgradeClaimed?: boolean;
 }
 
 export interface MatchSummaryRecord {
