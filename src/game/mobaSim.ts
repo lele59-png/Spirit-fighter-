@@ -352,6 +352,7 @@ function addEffect(
   kind: SkillEffectEvent['kind'],
   radius: number,
   duration = 0.55,
+  meta?: Pick<SkillEffectEvent, 'spiritId' | 'isUltimate' | 'isLocal' | 'hitCount'>,
 ): void {
   engine.state.effects.push({
     id: `fx_${engine.idCounter++}`,
@@ -364,6 +365,7 @@ function addEffect(
     radius,
     age: 0,
     duration,
+    ...(meta || {}),
   });
 }
 
@@ -567,6 +569,7 @@ function executeHeroSkill(
   const skillDmg = hero.atk * skill.damageScale * (1 + (hero.buffTimer > 0 ? 0.18 : 0));
 
   // Hit enemy heroes
+  let heroHits = 0;
   for (const other of engine.state.heroes) {
     if (other.team !== hero.team && other.respawnTimer <= 0) {
       const hitDist =
@@ -574,6 +577,7 @@ function executeHeroSkill(
           ? pointToSegmentDist(other.x, other.z, hero.x, hero.z, hero.x + dirX * skill.range, hero.z + dirZ * skill.range)
           : dist2D(impactX, impactZ, other.x, other.z);
       if (hitDist <= skill.radius) {
+        heroHits += 1;
         applyDamageToHero(engine, other, skillDmg, hero, hero.name);
         if (slot === 3 && hero.useLatestSkill && hero.spiritId === 'bayang') {
           hero.hp = Math.min(hero.maxHp, hero.hp + Math.round(skillDmg * 0.35));
@@ -627,7 +631,23 @@ function executeHeroSkill(
 
   const fxTargetX = skill.kind === 'snipe_beam' ? hero.x + dirX * skill.range : impactX;
   const fxTargetZ = skill.kind === 'snipe_beam' ? hero.z + dirZ * skill.range : impactZ;
-  addEffect(engine, hero.standPosX, hero.standPosZ, fxTargetX, fxTargetZ, auraColor, skill.kind, skill.radius, 0.72);
+  addEffect(
+    engine,
+    hero.standPosX,
+    hero.standPosZ,
+    fxTargetX,
+    fxTargetZ,
+    auraColor,
+    skill.kind,
+    skill.radius,
+    slot === 3 ? 0.92 : 0.72,
+    {
+      spiritId: hero.spiritId,
+      isUltimate: slot === 3,
+      isLocal: hero.isLocalPlayer,
+      hitCount: heroHits,
+    },
+  );
 }
 
 function pointToSegmentDist(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {

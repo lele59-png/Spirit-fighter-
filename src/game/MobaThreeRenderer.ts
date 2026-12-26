@@ -240,8 +240,9 @@ export class MobaThreeRenderer {
 
   public onGroundMoveClick?: (x: number, z: number) => void;
   public onStandTriggered?: (hero: HeroSimState) => void;
+  public onNearbyStandCry?: (hero: HeroSimState, intensity: number, isEnemy: boolean) => void;
   public onCriticalHit?: (hero: HeroSimState) => void;
-  public onSkillExplosion?: (fx: SkillEffectEvent) => void;
+  public onSkillExplosion?: (fx: SkillEffectEvent, intensity: number) => void;
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -809,6 +810,15 @@ export class MobaThreeRenderer {
           if (h.isLocalPlayer) {
             this.shakeIntensity = Math.max(this.shakeIntensity, h.standSkillSlot === 3 ? 0.65 : 0.3);
             this.onStandTriggered?.(h);
+          } else {
+            const localRef = heroes.find((lh) => lh.isLocalPlayer) || heroes[0];
+            if (localRef) {
+              const d = Math.hypot(h.x - localRef.x, h.z - localRef.z);
+              if (d <= 28) {
+                const intensity = Math.max(0.22, 1 - d / 28) * (h.standSkillSlot === 3 ? 0.85 : 0.48);
+                this.onNearbyStandCry?.(h, intensity, h.team !== localRef.team);
+              }
+            }
           }
         }
         vis.wasStandVisible = true;
@@ -1122,7 +1132,20 @@ export class MobaThreeRenderer {
         // Trigger radial burst particles & explosion sound once on creation
         this.spawnSkillExplosionBurst(fx);
         if (fx.kind !== 'tower_shot') {
-          this.onSkillExplosion?.(fx);
+          const localRef =
+            this.latestSnapshot?.heroes.find((lh) => lh.isLocalPlayer) ||
+            this.latestSnapshot?.heroes[0];
+          let intensity = 1;
+          if (!fx.isLocal && localRef) {
+            const d = Math.hypot(fx.targetX - localRef.x, fx.targetZ - localRef.z);
+            intensity = d <= 34 ? Math.max(0.25, 1 - d / 34) : 0;
+          }
+          if (fx.isUltimate && intensity > 0.3) {
+            this.shakeIntensity = Math.max(this.shakeIntensity, fx.isLocal ? 0.78 : 0.42 * intensity);
+          }
+          if (intensity > 0) {
+            this.onSkillExplosion?.(fx, intensity);
+          }
         }
 
         this.scene.add(group);

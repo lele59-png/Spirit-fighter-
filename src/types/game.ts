@@ -217,6 +217,10 @@ export interface SkillEffectEvent {
   radius: number;
   age: number;
   duration: number;
+  spiritId?: SpiritId;
+  isUltimate?: boolean;
+  isLocal?: boolean;
+  hitCount?: number;
 }
 
 export interface WorldMatchSnapshot {

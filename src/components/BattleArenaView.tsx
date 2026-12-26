@@ -191,12 +191,16 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
       }, 1550);
     };
 
+    renderer.onNearbyStandCry = (hero, intensity, isEnemy) => {
+      soundSynth.playSpiritSummonCry(hero.spiritId, intensity, isEnemy);
+    };
+
     renderer.onCriticalHit = () => {
       soundSynth.playCriticalHit();
     };
 
-    renderer.onSkillExplosion = (fx) => {
-      soundSynth.playSkillExplosion(fx.kind);
+    renderer.onSkillExplosion = (fx, intensity) => {
+      soundSynth.playSkillExplosion(fx.kind, fx.spiritId, Boolean(fx.isUltimate), fx.hitCount || 0, intensity);
     };
 
     return () => {
