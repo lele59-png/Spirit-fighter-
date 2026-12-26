@@ -123,10 +123,208 @@
   animation: ritual-ember-rise 3.4s ease-out infinite;
 }
 
+.manga-speedlines {
+  background: repeating-conic-gradient(
+    from 0deg at 50% 50%,
+    rgba(255, 255, 255, 0.34) 0deg 1.8deg,
+    transparent 1.8deg 5.2deg,
+    rgba(250, 204, 21, 0.24) 5.2deg 6.6deg,
+    transparent 6.6deg 10.5deg
+  );
+}
+
+.manga-speedlines-intense {
+  background: repeating-conic-gradient(
+    from 12deg at 50% 50%,
+    rgba(255, 255, 255, 0.5) 0deg 1.4deg,
+    rgba(0, 0, 0, 0.22) 1.4deg 4.2deg,
+    rgba(244, 63, 94, 0.34) 4.2deg 5.4deg,
+    transparent 5.4deg 8.6deg
+  );
+}
+
+.manga-halftone {
+  background-image: radial-gradient(rgba(0, 0, 0, 0.72) 1.6px, transparent 1.6px);
+  background-size: 7px 7px;
+}
+
+@keyframes screencut-top-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(-18%, -14%, 0) scale(1.06);
+  }
+  20% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  84% {
+    opacity: 1;
+    transform: translate3d(1.5%, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(12%, -6%, 0) scale(1.02);
+  }
+}
+
+@keyframes screencut-bot-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(18%, 14%, 0) scale(1.06);
+  }
+  20% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  84% {
+    opacity: 1;
+    transform: translate3d(-1.5%, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-12%, 6%, 0) scale(1.02);
+  }
+}
+
+@keyframes screencut-slash-beam {
+  0% {
+    opacity: 0;
+    transform: translateY(-50%) rotate(-13deg) scaleX(0.08);
+  }
+  16% {
+    opacity: 1;
+    transform: translateY(-50%) rotate(-13deg) scaleX(1.15);
+  }
+  55% {
+    opacity: 0.92;
+    transform: translateY(-50%) rotate(-13deg) scaleX(1.08);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-50%) rotate(-13deg) scaleX(1.22);
+  }
+}
+
+@keyframes manga-speedline-flicker {
+  0% {
+    transform: scale(1.02) rotate(0deg);
+  }
+  50% {
+    transform: scale(1.08) rotate(3deg);
+  }
+  100% {
+    transform: scale(1.02) rotate(-2deg);
+  }
+}
+
+@keyframes manga-panel-slam {
+  0% {
+    opacity: 0;
+    transform: translateX(-10%) skewX(-14deg) scale(1.18);
+  }
+  18% {
+    opacity: 1;
+    transform: translateX(0) skewX(-14deg) scale(1);
+  }
+  84% {
+    opacity: 1;
+    transform: translateX(0) skewX(-14deg) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(6%) skewX(-14deg) scale(0.97);
+  }
+}
+
+@keyframes jojo-menacing-float {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.75) rotate(-6deg);
+  }
+  25% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1.1) rotate(-3deg);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(-10px) scale(1) rotate(2deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-20px) scale(0.95) rotate(5deg);
+  }
+}
+
+@keyframes hit-impact-flash {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.92);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes hit-starburst-pop {
+  0% {
+    opacity: 1;
+    transform: scale(0.45) rotate(-14deg);
+  }
+  35% {
+    opacity: 1;
+    transform: scale(1.12) rotate(4deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.32) rotate(10deg);
+  }
+}
+
+.animate-screencut-top {
+  animation: screencut-top-in 1.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-screencut-bot {
+  animation: screencut-bot-in 1.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-screencut-beam {
+  animation: screencut-slash-beam 1.05s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-speedline-flicker {
+  animation: manga-speedline-flicker 0.14s steps(2, end) infinite;
+}
+
+.animate-manga-slam {
+  animation: manga-panel-slam 1.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-jojo-sfx {
+  animation: jojo-menacing-float 0.85s ease-out infinite alternate;
+}
+
+.animate-hit-flash {
+  animation: hit-impact-flash 0.24s ease-out forwards;
+}
+
+.animate-hit-pop {
+  animation: hit-starburst-pop 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-ritual-ring,
   .animate-ritual-scene,
-  .animate-ritual-ember {
+  .animate-ritual-ember,
+  .animate-screencut-top,
+  .animate-screencut-bot,
+  .animate-screencut-beam,
+  .animate-speedline-flicker,
+  .animate-manga-slam,
+  .animate-jojo-sfx,
+  .animate-hit-flash,
+  .animate-hit-pop {
     animation: none;
   }
 }

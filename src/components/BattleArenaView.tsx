@@ -11,6 +11,7 @@ import {
   ShieldAlert,
   Sparkles,
   Swords,
+  Users,
   Volume2,
   VolumeX,
   X,
@@ -27,16 +28,20 @@ import {
   saveHudLayout,
   screenToStageDelta,
 } from '../data/hudLayout.ts';
-import { SPIRITS } from '../data/spirits.ts';
+import { ARENA_STAGE_MAP, BOT_DIFFICULTY_MAP } from '../data/arenaConfig.ts';
+import { getSpiritGradeInfo, SPIRITS } from '../data/spirits.ts';
 import { FighterSimEngine } from '../game/fighterSim.ts';
 import { FighterThreeRenderer } from '../game/FighterThreeRenderer.ts';
 import { soundSynth } from '../game/soundSynth.ts';
 import { UITranslations } from '../i18n/translations.ts';
 import { FighterInput, FightSnapshot } from '../types/fighter.ts';
 import {
+  ArenaStageId,
+  BotDifficulty,
   ConnectionMode,
   GameMode,
   PlayerProgression,
+  SpiritId,
   WorldMatchSnapshot,
 } from '../types/game.ts';
 import { SpiritFacePortrait } from './SpiritFacePortrait.tsx';
@@ -46,6 +51,8 @@ interface BattleArenaViewProps {
   profile: PlayerProgression;
   mode: GameMode;
   connectionMode: ConnectionMode;
+  botDifficulty?: BotDifficulty;
+  arenaId?: ArenaStageId;
   t: UITranslations;
   onlineWs?: WebSocket | null;
   onlinePlayerId?: string;
@@ -56,14 +63,34 @@ interface BattleArenaViewProps {
     deaths: number;
     assists: number;
     durationSec: number;
-  }) => Promise<{ coinsEarned: number; diamondsEarned: number; starDelta: number }>;
+    defeatedSpiritIds: SpiritId[];
+    lostThreeRoundMatch: boolean;
+  }) => Promise<{
+    coinsEarned: number;
+    diamondsEarned: number;
+    starDelta: number;
+    capturedSpirits: SpiritId[];
+    lockedSpiritUntilMs: number | null;
+  }>;
   onExitToTitle: () => void;
   onPlayAgainOffline: () => void;
+}
+
+function vibrateHit(pattern: number | number[]): void {
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    try {
+      navigator.vibrate(pattern);
+    } catch {
+      // Ignore vibration restrictions in embedded environments
+    }
+  }
 }
 
 export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
   profile,
   mode,
+  botDifficulty = 'normal',
+  arenaId = 'gunung_berapi',
   t,
   onMatchFinished,
   onExitToTitle,
@@ -103,12 +130,36 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
     coinsEarned: number;
     diamondsEarned: number;
     starDelta: number;
+    capturedSpirits: SpiritId[];
+    lockedSpiritUntilMs: number | null;
   } | null>(null);
+  const [hitImpactFx, setHitImpactFx] = useState<{
+    id: number;
+    label: string;
+    color: string;
+    isHeavy: boolean;
+  } | null>(null);
+  const hitFxTimeoutRef = useRef<number | null>(null);
 
-  // Initialize Tekken 8 3D Fighter Renderer + Sim Loop
+  // Initialize Tekken 8 3D Fighter Renderer + Sim Loop + JoJo Battle BGM
   useEffect(() => {
     const host = canvasHostRef.current;
     if (!host) return;
+
+    const triggerHitFx = (label: string, color: string, isHeavy: boolean) => {
+      if (hitFxTimeoutRef.current) {
+        window.clearTimeout(hitFxTimeoutRef.current);
+      }
+      setHitImpactFx({ id: performance.now() + Math.random(), label, color, isHeavy });
+      hitFxTimeoutRef.current = window.setTimeout(
+        () => {
+          setHitImpactFx(null);
+        },
+        isHeavy ? 320 : 220,
+      );
+    };
+
+    soundSynth.startBattleBgm();
 
     const sp = SPIRITS[profile.selectedSpiritId];
     const engine = new FighterSimEngine(
@@ -123,32 +174,83 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
       undefined,
       {
         onHit: (kind, spiritId) => {
-          if (kind === 'wall') soundSynth.playWallSplat();
-          else if (kind === 'counter') soundSynth.playCriticalHit();
-          else if (kind === 'launcher') soundSynth.playSkillExplosion('dash_slam', spiritId);
-          else if (kind === 'heavy') soundSynth.playBasicHit(true);
-          else soundSynth.playBasicHit(false);
+          if (kind === 'wall') {
+            soundSynth.playWallSplat();
+            vibrateHit([65, 20, 95]);
+            triggerHitFx('HANCUR!', '#ef4444', true);
+          } else if (kind === 'counter') {
+            soundSynth.playCriticalHit();
+            vibrateHit([50, 18, 80]);
+            triggerHitFx('COUNTER!', '#f59e0b', true);
+          } else if (kind === 'launcher') {
+            soundSynth.playSkillExplosion('dash_slam', spiritId);
+            vibrateHit([48, 18, 72]);
+            triggerHitFx('LAMBUNG!', '#fb923c', true);
+          } else if (kind === 'heavy') {
+            soundSynth.playBasicHit(true);
+            vibrateHit([45, 18, 68]);
+            triggerHitFx('KRITIKAL!', '#facc15', true);
+          } else {
+            soundSynth.playBasicHit(false);
+            vibrateHit(32);
+            triggerHitFx('KENA!', '#ffffff', false);
+          }
         },
-        onBlock: () => soundSynth.playGuardBlock(),
-        onParry: () => soundSynth.playParryRing(),
+        onBlock: () => {
+          soundSynth.playGuardBlock();
+          vibrateHit(20);
+          triggerHitFx('TANGKIS!', '#38bdf8', false);
+        },
+        onParry: () => {
+          soundSynth.playParryRing();
+          vibrateHit([28, 18, 52]);
+          triggerHitFx('PARRY!!', '#22d3ee', true);
+        },
         onSummonCry: (spiritId, isEnemy, intensity) => {
           soundSynth.playSpiritSummonCry(spiritId, intensity, isEnemy);
         },
-        onRageStart: (spiritId) => {
+        onSpecialReady: (spiritId) => {
+          soundSynth.playSpecialReadyStinger(spiritId);
+        },
+        onSpecialUnleash: (slot, spiritId, isPlayer) => {
+          soundSynth.playStandRushShout(
+            isPlayer ? 'ora' : 'muda',
+            spiritId,
+            slot === 3 ? 6 : 4,
+            slot === 3 ? 0.12 : 0.03,
+            isPlayer ? 1.0 : 1.06,
+          );
+          vibrateHit([36, 16, 48]);
+        },
+        onRageStart: (spiritId, isEnemy) => {
           soundSynth.playUltimateBlast(spiritId);
+          soundSynth.playStandRushShout(isEnemy ? 'muda' : 'ora', spiritId, 6, 0.16, isEnemy ? 1.08 : 1.0);
+          vibrateHit([60, 24, 85]);
         },
         onRageImpact: (spiritId, hitCount) => {
           soundSynth.playUltimateImpact(spiritId, hitCount, 1.05);
+          vibrateHit([75, 25, 55, 25, 115]);
+          triggerHitFx('ULTIMATE!!', '#facc15', true);
         },
-        onKo: () => soundSynth.playKoImpact(),
+        onTeamComboStart: (leadSpiritId) => {
+          soundSynth.playTeamComboAssault(leadSpiritId);
+          vibrateHit([55, 20, 55, 20, 95]);
+          triggerHitFx('ORA!! 5v5', '#e879f9', true);
+        },
+        onKo: () => {
+          soundSynth.playKoImpact();
+          vibrateHit([120, 40, 140]);
+          triggerHitFx('K.O.!!', '#ef4444', true);
+        },
         onCallout: (kind) => {
           if (kind === 'round' || kind === 'fight') soundSynth.playRoundBell();
         },
       },
+      botDifficulty,
     );
     engineRef.current = engine;
 
-    const renderer = new FighterThreeRenderer(host);
+    const renderer = new FighterThreeRenderer(host, arenaId);
     rendererRef.current = renderer;
     renderer.updateSnapshot(engine.state);
     setSnapshot({ ...engine.state });
@@ -190,6 +292,8 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
             p1: { ...st.p1 },
             p2: { ...st.p2 },
             callouts: [...st.callouts],
+            alliedStands: [...st.alliedStands],
+            mangaFx: st.mangaFx ? { ...st.mangaFx } : null,
           });
         }
       }
@@ -201,17 +305,28 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
 
     return () => {
       cancelAnimationFrame(rafId);
+      if (hitFxTimeoutRef.current) {
+        window.clearTimeout(hitFxTimeoutRef.current);
+        hitFxTimeoutRef.current = null;
+      }
+      soundSynth.stopBattleBgm();
       renderer.dispose();
       rendererRef.current = null;
       engineRef.current = null;
     };
-  }, [mode, profile]);
+  }, [mode, profile, botDifficulty, arenaId]);
 
-  // Match Finish -> Reward coins, diamonds, stars
+  // Pause/unpause Battle BGM alongside modals & HUD editor
+  useEffect(() => {
+    soundSynth.setBgmPaused(paused || hudEditMode || Boolean(rewards));
+  }, [paused, hudEditMode, rewards]);
+
+  // Match Finish -> Reward coins, diamonds, stars, capture defeated spirits, apply 3-round defeat cooldown
   useEffect(() => {
     if (!snapshot || snapshot.phase !== 'match_over' || finishedHandledRef.current) return;
     finishedHandledRef.current = true;
     const won = mode === 'arcade' ? snapshot.opponentsDefeated >= 1 : snapshot.winner === 'p1';
+    const lostThreeRoundMatch = mode !== 'training' && snapshot.winner === 'p2';
     soundSynth.playVictory(won);
     onMatchFinished({
       won,
@@ -219,6 +334,8 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
       deaths: mode === 'arcade' ? snapshot.stageNumber : snapshot.p2.roundsWon,
       assists: snapshot.p1Stats.maxCombo,
       durationSec: Math.max(1, Math.round(snapshot.elapsedSec)),
+      defeatedSpiritIds: [...(snapshot.defeatedSpiritIds || [])],
+      lostThreeRoundMatch,
     }).then((res) => {
       setRewards({ won, ...res });
     });
@@ -256,6 +373,8 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
       } else if (e.code === 'KeyR' || e.code === 'Space' || e.code === 'Digit3') {
         e.preventDefault();
         pendingTapRef.current.rageArt = true;
+      } else if (e.code === 'KeyT' || e.code === 'Digit4') {
+        pendingTapRef.current.teamCombo = true;
       } else if (e.code === 'KeyQ') {
         pendingTapRef.current.dash = 'back';
       } else if (e.code === 'KeyE') {
@@ -352,6 +471,8 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
   const p2WhitePct = p2 ? Math.max(p2HpPct, Math.min(100, (p2.whiteHp / p2.maxHp) * 100)) : 100;
   const p1RageReady = Boolean(p1 && (p1.heat >= 100 || p1HpPct <= 34) && p1.cooldowns[2] <= 0);
   const p2RageReady = Boolean(p2 && (p2.heat >= 100 || p2HpPct <= 34));
+  const p1TeamPct = p1 ? Math.min(100, Math.round(p1.teamGauge)) : 0;
+  const p1TeamReady = Boolean(p1 && (mode === 'training' || p1.teamGauge >= 100));
   const p1SpecialLocked = Boolean(mode !== 'training' && p1 && p1.specialCharges <= 0);
   const p1MaxSpecial = p1?.maxSpecialCharges || 3;
   const p2MaxSpecial = p2?.maxSpecialCharges || 3;
@@ -369,6 +490,34 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
       {/* Top Subtle Crimson-Vignette Scrim for HUD legibility */}
       <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/75 via-black/30 to-transparent" />
 
+      {/* Visceral 2D Hit Impact Flash + Manga Pop Overlay on Every Hit */}
+      {hitImpactFx && (
+        <div key={hitImpactFx.id} className="pointer-events-none absolute inset-0 z-15 overflow-hidden">
+          <div
+            className="animate-hit-flash absolute inset-0"
+            style={{
+              background: hitImpactFx.isHeavy
+                ? `radial-gradient(circle at 50% 48%, ${hitImpactFx.color}38 0%, transparent 56%, ${hitImpactFx.color}55 100%)`
+                : `radial-gradient(circle at 50% 48%, ${hitImpactFx.color}24 0%, transparent 62%)`,
+              boxShadow: hitImpactFx.isHeavy ? `inset 0 0 65px ${hitImpactFx.color}` : undefined,
+            }}
+          />
+          <div className="animate-hit-pop absolute left-1/2 top-[22%] -translate-x-1/2">
+            <div
+              className="border-2 border-black bg-black/88 px-4 py-1 -skew-x-[14deg] shadow-[4px_4px_0_#000]"
+              style={{ borderColor: hitImpactFx.color }}
+            >
+              <span
+                className="font-display text-lg sm:text-2xl font-bold uppercase tracking-widest drop-shadow-[2px_2px_0_#000]"
+                style={{ color: hitImpactFx.color }}
+              >
+                {hitImpactFx.label}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Tekken 8 Iconic Broadcast Top HUD */}
       <div className="safe-pad pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between gap-2 sm:gap-4 px-2 sm:px-5 pt-1.5 sm:pt-2.5">
         {/* Player 1 Slanted Health + Heat Bar */}
@@ -376,8 +525,12 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
           {p1 && (
             <div className="relative h-11 w-11 sm:h-14 sm:w-14 shrink-0 overflow-hidden rounded-lg border-2 border-amber-400/90 bg-zinc-950 shadow-[0_0_16px_rgba(245,158,11,0.45)]">
               <SpiritFacePortrait spiritId={p1.spiritId} level={p1.spiritLevel} className="h-full w-full" />
-              <div className="absolute bottom-0 right-0 bg-black/85 px-1 text-[9px] font-bold text-amber-300 font-mono-num">
-                Lv.{p1.spiritLevel}
+              <div
+                className={`absolute bottom-0 right-0 border-l border-t px-1 font-display text-[9px] font-bold tracking-wider ${
+                  getSpiritGradeInfo(p1.spiritLevel).badgeStyleClass
+                }`}
+              >
+                {getSpiritGradeInfo(p1.spiritLevel).grade}
               </div>
             </div>
           )}
@@ -436,26 +589,48 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
                 ))}
               </div>
             </div>
-            {mode !== 'training' && p1 && (
-              <div className="mt-1 flex items-center gap-1 px-0.5">
-                <span className="text-[9px] font-bold uppercase tracking-wider text-purple-300">
-                  SPECIAL
-                </span>
+            {p1 && (
+              <div className="mt-1 flex flex-wrap items-center gap-2 px-0.5">
+                {mode !== 'training' && (
+                  <div className="flex items-center gap-1">
+                    <span className="text-[9px] font-bold uppercase tracking-wider text-purple-300">
+                      SPECIAL
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {Array.from({ length: p1MaxSpecial }, (_, idx) => (
+                        <span
+                          key={idx}
+                          className={`h-2 w-2 rotate-45 border ${
+                            p1.specialCharges > idx
+                              ? 'border-purple-200 bg-purple-400 shadow-[0_0_6px_rgba(192,132,252,0.85)]'
+                              : 'border-zinc-700 bg-black/80'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <span className="font-mono-num text-[9px] font-bold text-purple-200">
+                      {p1.specialCharges}/{p1MaxSpecial}
+                    </span>
+                  </div>
+                )}
                 <div className="flex items-center gap-1">
-                  {Array.from({ length: p1MaxSpecial }, (_, idx) => (
-                    <span
-                      key={idx}
-                      className={`h-2 w-2 rotate-45 border ${
-                        p1.specialCharges > idx
-                          ? 'border-purple-200 bg-purple-400 shadow-[0_0_6px_rgba(192,132,252,0.85)]'
-                          : 'border-zinc-700 bg-black/80'
+                  <span className="text-[9px] font-bold uppercase tracking-wider text-fuchsia-300">
+                    5v5 ROH
+                  </span>
+                  <div className="relative h-1.5 w-16 sm:w-20 -skew-x-[14deg] overflow-hidden border border-fuchsia-700/80 bg-black/85">
+                    <div
+                      className={`absolute inset-y-0 left-0 transition-[width] duration-100 ${
+                        p1TeamReady
+                          ? 'bg-gradient-to-r from-fuchsia-400 via-amber-300 to-yellow-200'
+                          : 'bg-gradient-to-r from-violet-600 to-fuchsia-400'
                       }`}
+                      style={{ width: `${mode === 'training' ? 100 : p1TeamPct}%` }}
                     />
-                  ))}
+                  </div>
+                  <span className="font-mono-num text-[9px] font-bold text-amber-200">
+                    {mode === 'training' ? 'SIAP' : `${p1TeamPct}%`}
+                  </span>
                 </div>
-                <span className="font-mono-num text-[9px] font-bold text-purple-200">
-                  {p1.specialCharges}/{p1MaxSpecial}
-                </span>
               </div>
             )}
           </div>
@@ -471,11 +646,18 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
               {mode === 'training' ? '∞' : Math.ceil(snapshot?.roundTimer || 0)}
             </span>
           </div>
-          {mode === 'arcade' && snapshot && (
+          {mode === 'arcade' && snapshot ? (
             <div className="mt-1 -skew-x-[12deg] border border-amber-500/70 bg-[#120709]/90 px-2 py-0.5 text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-amber-300 shadow">
               LAWAN #{snapshot.stageNumber} · ×{snapshot.enemyPowerScale.toFixed(2)} · TEWAS {snapshot.opponentsDefeated}
             </div>
-          )}
+          ) : null}
+          <div className="mt-0.5 flex items-center gap-1.5 text-[8px] sm:text-[9px] font-bold uppercase tracking-wider">
+            <span className={BOT_DIFFICULTY_MAP[botDifficulty].textClass}>
+              BOT: {BOT_DIFFICULTY_MAP[botDifficulty].label}
+            </span>
+            <span className="text-zinc-600">·</span>
+            <span className="text-zinc-300">{ARENA_STAGE_MAP[arenaId].shortName}</span>
+          </div>
           <div className="pointer-events-auto mt-1 flex items-center gap-1">
             <button
               onClick={openHudEditor}
@@ -513,8 +695,12 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
           {p2 && (
             <div className="relative h-11 w-11 sm:h-14 sm:w-14 shrink-0 overflow-hidden rounded-lg border-2 border-red-500/90 bg-zinc-950 shadow-[0_0_16px_rgba(239,68,68,0.45)]">
               <SpiritFacePortrait spiritId={p2.spiritId} level={p2.spiritLevel} className="h-full w-full" />
-              <div className="absolute bottom-0 left-0 bg-black/85 px-1 text-[9px] font-bold text-red-300 font-mono-num">
-                Lv.{p2.spiritLevel}
+              <div
+                className={`absolute bottom-0 left-0 border-r border-t px-1 font-display text-[9px] font-bold tracking-wider ${
+                  getSpiritGradeInfo(p2.spiritLevel).badgeStyleClass
+                }`}
+              >
+                {getSpiritGradeInfo(p2.spiritLevel).grade}
               </div>
             </div>
           )}
@@ -659,8 +845,12 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
                 level={snapshot.nextChallengerBanner.spiritLevel}
                 className="h-full w-full"
               />
-              <div className="absolute bottom-0 right-0 bg-black/85 px-1.5 py-0.5 font-mono-num text-[10px] font-bold text-amber-300">
-                Lv.{snapshot.nextChallengerBanner.spiritLevel}
+              <div
+                className={`absolute bottom-0 right-0 border-l border-t px-1.5 py-0.5 font-display text-[10px] font-bold tracking-wider ${
+                  getSpiritGradeInfo(snapshot.nextChallengerBanner.spiritLevel).badgeStyleClass
+                }`}
+              >
+                {getSpiritGradeInfo(snapshot.nextChallengerBanner.spiritLevel).grade}
               </div>
             </div>
             <div className="-skew-x-[12deg] text-left">
@@ -682,33 +872,124 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
         </div>
       )}
 
-      {/* Full-Width Rage Art / Fatal Blow Cinematic Letterbox Flash */}
-      {snapshot?.cinematicBanner && (
-        <div className="pointer-events-none absolute inset-0 z-25 flex flex-col justify-between bg-black/45">
-          <div className="h-10 sm:h-14 w-full bg-black/95" />
-          <div className="flex w-full items-center justify-center gap-4 bg-gradient-to-r from-black/90 via-red-950/92 to-black/90 py-3 sm:py-4 border-y-2 border-amber-400/80">
-            <div className="h-16 w-16 sm:h-20 sm:w-20 overflow-hidden rounded-lg border-2 border-amber-300 bg-black">
-              <SpiritFacePortrait
-                spiritId={snapshot.cinematicBanner.spiritId}
-                level={snapshot.cinematicBanner.side === 'p1' ? p1?.spiritLevel || 1 : p2?.spiritLevel || 1}
-                className="h-full w-full"
-              />
+      {/* Full-Screen Diagonal Manga Screen-Cut Cinematic (Ultimate Special / Rage Art / 5v5 Team Combo) */}
+      {(snapshot?.mangaFx || snapshot?.cinematicBanner) && (() => {
+        const fx = snapshot?.mangaFx;
+        const cine = snapshot?.cinematicBanner;
+        const activeSide = fx?.side || cine?.side || 'p1';
+        const attackerSpiritId = fx?.spiritId || cine?.spiritId || 'guruh';
+        const defenderSpiritId = activeSide === 'p1' ? p2?.spiritId || 'bara' : p1?.spiritId || 'guruh';
+        const attackerLevel = activeSide === 'p1' ? p1?.spiritLevel || 1 : p2?.spiritLevel || 1;
+        const defenderLevel = activeSide === 'p1' ? p2?.spiritLevel || 1 : p1?.spiritLevel || 1;
+        const attackerName = cine?.fighterName || fx?.fighterName || (activeSide === 'p1' ? p1?.name : p2?.name) || '';
+        const defenderName = activeSide === 'p1' ? p2?.name || 'Rival' : p1?.name || profile.displayName;
+        const cutKey = fx?.id || cine?.moveName || 'screencut';
+        const isTeam = fx?.kind === 'team_combo';
+        const accentHex = isTeam ? '#e879f9' : activeSide === 'p1' ? '#facc15' : '#f43f5e';
+
+        return (
+          <div key={cutKey} className="pointer-events-none absolute inset-0 z-25 overflow-hidden bg-black/70">
+            {/* Full-Viewport Animated Manga Speedlines & Halftone */}
+            <div className="manga-speedlines animate-speedline-flicker pointer-events-none absolute inset-[-10%] opacity-85" />
+            <div className="manga-speedlines-intense animate-speedline-flicker pointer-events-none absolute inset-[-10%] opacity-70" />
+            <div className="manga-halftone pointer-events-none absolute inset-0 opacity-40" />
+
+            {/* Upper Diagonal Cut-Blade: Attacker / 5 Guardian Spirits */}
+            <div
+              className="animate-screencut-top absolute inset-0 bg-gradient-to-br from-[#230626] via-[#4a0b28] to-[#0b0614] border-b-4 border-black"
+              style={{ clipPath: 'polygon(0 0, 100% 0, 100% 42%, 0 64%)' }}
+            >
+              <div className="manga-speedlines pointer-events-none absolute inset-0 opacity-45" />
+              <div className="relative z-10 flex h-[52%] items-center justify-between gap-3 px-4 sm:px-10 pt-2">
+                <div className="flex items-center gap-3 sm:gap-5">
+                  {fx?.allies && fx.allies.length > 1 ? (
+                    <div className="flex items-center -space-x-2 sm:-space-x-1.5">
+                      {fx.allies.map((spId) => (
+                        <div
+                          key={spId}
+                          className="h-14 w-11 sm:h-20 sm:w-16 overflow-hidden border-2 border-black bg-zinc-950 shadow-[3px_3px_0_#facc15]"
+                        >
+                          <SpiritFacePortrait spiritId={spId} level={8} className="h-full w-full" />
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="h-20 w-20 sm:h-28 sm:w-28 shrink-0 overflow-hidden border-[3px] border-black bg-zinc-950 shadow-[5px_5px_0_#facc15]">
+                      <SpiritFacePortrait spiritId={attackerSpiritId} level={attackerLevel} className="h-full w-full" />
+                    </div>
+                  )}
+                  <div className="-skew-x-[12deg]">
+                    <div className="text-[10px] sm:text-xs font-bold uppercase tracking-[0.26em] text-amber-300 drop-shadow-[2px_2px_0_#000]">
+                      {isTeam
+                        ? 'KOMBO 5v5 · 5 ROH SERENTAK'
+                        : cine
+                          ? `ULTIMATE RAGE ART · ${attackerName}`
+                          : `SPECIAL SCREEN-CUT · ${attackerName}`}
+                    </div>
+                    <div className="font-display text-2xl sm:text-4xl font-bold uppercase text-white drop-shadow-[3px_3px_0_#000]">
+                      {activeSide === 'p1' ? 'ORA ORA ORA!!' : 'MUDA MUDA MUDA!!'}
+                    </div>
+                  </div>
+                </div>
+                <span className="animate-jojo-sfx hidden sm:inline font-display text-3xl sm:text-5xl font-bold tracking-widest text-fuchsia-300 drop-shadow-[3px_3px_0_#000]">
+                  {activeSide === 'p1' ? 'オラオラ!!' : '無駄無駄!!'}
+                </span>
+              </div>
             </div>
-            <div className="-skew-x-[12deg]">
-              <div className="text-[10px] sm:text-xs font-bold uppercase tracking-[0.3em] text-amber-300">
-                RAGE ART · {snapshot.cinematicBanner.fighterName}
+
+            {/* Lower Diagonal Cut-Blade: Opposing Challenger Clash */}
+            <div
+              className="animate-screencut-bot absolute inset-0 bg-gradient-to-tl from-[#090814] via-[#1c0a18] to-[#340914]"
+              style={{ clipPath: 'polygon(0 64%, 100% 42%, 100% 100%, 0 100%)' }}
+            >
+              <div className="manga-halftone pointer-events-none absolute inset-0 opacity-35" />
+              <div className="relative z-10 flex h-full items-end justify-between gap-3 px-4 sm:px-10 pb-8 sm:pb-12">
+                <span className="animate-jojo-sfx font-display text-2xl sm:text-4xl font-bold tracking-widest text-amber-300 drop-shadow-[3px_3px_0_#000]">
+                  ゴゴゴゴ!!
+                </span>
+                <div className="flex flex-row-reverse items-center gap-3 sm:gap-5">
+                  <div className="h-18 w-18 sm:h-24 sm:w-24 shrink-0 overflow-hidden border-[3px] border-black bg-zinc-950 shadow-[-5px_5px_0_#ef4444]">
+                    <SpiritFacePortrait spiritId={defenderSpiritId} level={defenderLevel} className="h-full w-full" />
+                  </div>
+                  <div className="-skew-x-[12deg] text-right">
+                    <div className="text-[10px] sm:text-xs font-bold uppercase tracking-[0.24em] text-rose-300 drop-shadow-[2px_2px_0_#000]">
+                      SASARAN · {defenderName}
+                    </div>
+                    <div className="font-display text-xl sm:text-3xl font-bold uppercase text-white drop-shadow-[3px_3px_0_#000]">
+                      {SPIRITS[defenderSpiritId].name}
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div className="font-display text-2xl sm:text-4xl font-bold uppercase text-white drop-shadow-[0_2px_12px_rgba(239,68,68,0.95)]">
-                {snapshot.cinematicBanner.moveName}
-              </div>
-              <div className="text-xs sm:text-sm font-bold text-red-300">
-                "{snapshot.cinematicBanner.shout}"
+            </div>
+
+            {/* Razor Diagonal Slash Seam Dividing Both Cut Panels */}
+            <div
+              className="animate-screencut-beam pointer-events-none absolute left-[-10%] top-[53%] h-3 sm:h-4 w-[120%] bg-white"
+              style={{
+                boxShadow: `0 0 28px ${accentHex}, 0 0 10px #fff`,
+                borderTop: '2px solid #000',
+                borderBottom: '2px solid #000',
+              }}
+            />
+
+            {/* Center Manga Title Card Slam */}
+            <div className="absolute inset-x-0 top-1/2 z-20 -translate-y-1/2 px-3">
+              <div
+                className="animate-manga-slam mx-auto max-w-2xl border-[3px] border-black bg-black/92 px-5 py-3 text-center"
+                style={{ boxShadow: `6px 6px 0 ${accentHex}, 0 0 36px rgba(0,0,0,0.95)` }}
+              >
+                <div className="truncate font-display text-2xl sm:text-5xl font-bold uppercase tracking-wider text-white drop-shadow-[3px_3px_0_#000]">
+                  {cine?.moveName || fx?.subText}
+                </div>
+                <div className="mt-0.5 text-xs sm:text-base font-bold uppercase tracking-widest text-amber-300 drop-shadow-[1px_1px_0_#000]">
+                  {cine?.shout ? `"${cine.shout}"` : fx?.sfxText}
+                </div>
               </div>
             </div>
           </div>
-          <div className="h-10 sm:h-14 w-full bg-black/95" />
-        </div>
-      )}
+        );
+      })()}
 
       {/* Training Mode Utility Buttons */}
       {mode === 'training' && !hudEditMode && !paused && (
@@ -934,6 +1215,39 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
           </button>
         </div>
 
+        {/* 5v5 TEAM COMBO (5× Guardian Spirits Synchronized Assault) */}
+        <div
+          style={controlStyle('teamCombo')}
+          onPointerDown={(e) => {
+            if (hudEditMode) startControlDrag('teamCombo', e);
+            else {
+              e.preventDefault();
+              if (p1TeamReady) pendingTapRef.current.teamCombo = true;
+            }
+          }}
+          className={`pointer-events-auto absolute ${
+            hudEditMode && selectedControl === 'teamCombo' ? 'ring-2 ring-amber-300 rounded-full' : ''
+          }`}
+        >
+          <button
+            type="button"
+            disabled={!p1TeamReady && !hudEditMode}
+            className={`relative flex h-13 w-13 sm:h-15 sm:w-15 flex-col items-center justify-center overflow-hidden rounded-full border-2 transition ${
+              p1TeamReady
+                ? 'border-amber-300 bg-gradient-to-b from-fuchsia-600 via-purple-700 to-indigo-950 text-white shadow-[0_0_22px_rgba(217,70,239,0.85)] active:scale-95 cursor-pointer'
+                : 'border-fuchsia-950/90 bg-[#13071c]/90 text-fuchsia-300/70 opacity-75 cursor-not-allowed'
+            }`}
+          >
+            <Users className="h-4 w-4 sm:h-5 sm:w-5" />
+            <span className="font-display text-[8px] sm:text-[9px] font-bold leading-none tracking-wider">
+              5v5 ROH
+            </span>
+            <span className="font-mono-num text-[7px] font-bold text-amber-200">
+              {mode === 'training' ? '∞' : p1TeamReady ? 'SIAP' : `${p1TeamPct}%`}
+            </span>
+          </button>
+        </div>
+
         {/* RAGE ART / FATAL BLOW (Ultimate) */}
         <div
           style={controlStyle('rage')}
@@ -1033,7 +1347,7 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
           <div className="crimson-panel max-h-full w-full max-w-sm overflow-y-auto rounded-xl border p-5 sm:p-6 text-center">
             <h3 className="font-display text-2xl font-bold text-white">{t.paused}</h3>
             <p className="mt-2 text-xs text-zinc-300">
-              A/D Gerak · 2×A/D atau Q/E Elak · W Lompat 2× · S Tunduk · J Tumbuk · K Tendang · L Tangkis/Parry · U/I Special (3×/Ronde) · R Rage Art
+              A/D Gerak · 2×A/D atau Q/E Elak · S+Elak Gelongsor · W Lompat 2× · Dekat Dinding+W Lompat Dinding · J Tumbuk · K Tendang · L Tangkis/Parry · U/I Special (3×/Ronde) · R Rage Art · T Kombo 5v5
             </p>
             <div className="mt-6 flex flex-col gap-3">
               <button
@@ -1120,12 +1434,39 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
               </div>
             )}
 
+            {rewards.capturedSpirits.length > 0 && (
+              <div className="mt-4 rounded-lg border border-emerald-500/60 bg-emerald-950/35 p-3">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                  Spirit Lawan Berjaya Didapatkan! (+{rewards.capturedSpirits.length})
+                </div>
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+                  {rewards.capturedSpirits.map((spId, idx) => (
+                    <div
+                      key={`${spId}_${idx}`}
+                      className="flex items-center gap-1.5 rounded-md border border-emerald-400/50 bg-black/75 px-2 py-1"
+                    >
+                      <SpiritFacePortrait spiritId={spId} level={1} compact className="h-7 w-7 rounded" />
+                      <span className="text-xs font-bold text-white">{SPIRITS[spId].name}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {rewards.lockedSpiritUntilMs && (
+              <div className="mt-4 rounded-lg border border-red-500/75 bg-red-950/45 p-3 text-xs font-semibold text-red-200">
+                Kalah 3 ronde — <strong className="text-white">{SPIRITS[profile.selectedSpiritId].name}</strong> direhatkan selama{' '}
+                <strong className="font-mono-num text-amber-300">3 minit</strong> sebelum boleh digunakan semula.
+              </div>
+            )}
+
             <div className="mt-6 flex gap-3">
               <button
+                disabled={Boolean(rewards.lockedSpiritUntilMs)}
                 onClick={onPlayAgainOffline}
-                className="flex-1 rounded-lg bg-red-600 py-2.5 text-sm font-bold text-white hover:bg-red-500 cursor-pointer"
+                className="flex-1 rounded-lg bg-red-600 py-2.5 text-sm font-bold text-white hover:bg-red-500 disabled:cursor-not-allowed disabled:bg-zinc-900 disabled:text-zinc-500 cursor-pointer"
               >
-                {t.playAgain}
+                {rewards.lockedSpiritUntilMs ? 'Spirit Rehat' : t.playAgain}
               </button>
               <button
                 onClick={onExitToTitle}

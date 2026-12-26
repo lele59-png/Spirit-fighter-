@@ -2,10 +2,12 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowUpCircle,
   Check,
+  Clock,
   Coins,
   Eye,
   Footprints,
   Gem,
+  Lock,
   Play,
   Shield,
   Sparkles,
@@ -13,7 +15,18 @@ import {
   X,
 } from 'lucide-react';
 import { getAgeByYear, getSpiritFaceForm } from '../data/spiritFaces.ts';
-import { getDiamondUpgradeCost, SPIRIT_LIST, SPIRITS } from '../data/spirits.ts';
+import {
+  formatCooldownMmSs,
+  getDiamondUpgradeCost,
+  getSpiritCooldownRemainingSec,
+  getSpiritGradeInfo,
+  getTotalOwnedSpiritCount,
+  isSpiritUnlocked,
+  SPIRIT_GRADE_TIERS,
+  SPIRIT_LIST,
+  SPIRIT_UNLOCK_COSTS,
+  SPIRITS,
+} from '../data/spirits.ts';
 import { soundSynth } from '../game/soundSynth.ts';
 import { UITranslations } from '../i18n/translations.ts';
 import { PlayerProgression, SpiritId } from '../types/game.ts';
@@ -23,8 +36,11 @@ import { SpiritFacePortrait } from './SpiritFacePortrait.tsx';
 interface RosterUpgradeModalProps {
   profile: PlayerProgression;
   t: UITranslations;
+  nowMs: number;
+  initialFocusSpiritId?: SpiritId | null;
   onClose: () => void;
   onSelectSpirit: (id: SpiritId) => void;
+  onBuySpirit: (id: SpiritId) => void;
   onUpgradeSpirit: (id: SpiritId) => void;
   onBuySkin: (spiritId: SpiritId, skinId: string, cost: number) => void;
   onEquipSkin: (spiritId: SpiritId, skinId: string) => void;
@@ -35,19 +51,31 @@ interface RosterUpgradeModalProps {
 export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
   profile,
   t,
+  nowMs,
+  initialFocusSpiritId,
   onClose,
   onSelectSpirit,
+  onBuySpirit,
   onUpgradeSpirit,
   onBuySkin,
   onEquipSkin,
   onBuyLatestSkill,
   onToggleLatestSkill,
 }) => {
-  const [activeId, setActiveId] = useState<SpiritId>(profile.selectedSpiritId);
+  const [activeId, setActiveId] = useState<SpiritId>(
+    initialFocusSpiritId || profile.selectedSpiritId,
+  );
   const spirit = SPIRITS[activeId];
   const level = profile.spiritLevels[activeId] || 1;
+  const activeUnlocked = isSpiritUnlocked(profile.unlockedSpirits, activeId);
+  const activeCount = profile.spiritCounts?.[activeId] || 0;
+  const activeCooldownSec = getSpiritCooldownRemainingSec(profile.spiritCooldowns, activeId, nowMs);
+  const activeUnlockCost = SPIRIT_UNLOCK_COSTS[activeId];
+  const totalOwnedCount = getTotalOwnedSpiritCount(profile.spiritCounts);
   const currentFace = getSpiritFaceForm(activeId, level);
   const nextFace = level < 10 ? getSpiritFaceForm(activeId, level + 1) : null;
+  const currentGrade = getSpiritGradeInfo(level);
+  const nextGrade = level < 10 ? getSpiritGradeInfo(level + 1) : null;
   const playerAge = getAgeByYear(profile.birthYear);
   const canClaimAge18Free = playerAge === 18 && !profile.age18FreeUpgradeClaimed;
   const upgradeCost = canClaimAge18Free ? 0 : getDiamondUpgradeCost(level);
@@ -74,7 +102,7 @@ export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
   const previewSkin = spirit.skins.find((s) => s.id === previewSkinId) || spirit.skins[0];
   const latestSkillUnlocked = profile.unlockedSkills.includes(spirit.latestSkill.id);
   const latestSkillEquipped = Boolean(profile.equippedAltSkills[activeId]);
-  const upgradeBonusPct = (level - 1) * 5.5;
+  const gradeMultiplier = currentGrade.statMultiplier;
 
   const triggerSim = (nextAction: SimulatorAction) => {
     setSimAction(nextAction);
@@ -128,6 +156,10 @@ export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
             </p>
           </div>
           <div className="flex items-center gap-3 text-xs sm:text-sm font-semibold shrink-0">
+            <span className="text-amber-300 font-mono-num">
+              Koleksi: {totalOwnedCount}
+            </span>
+            <span className="text-red-900">·</span>
             <span className="flex items-center gap-1.5 text-zinc-100 font-mono-num">
               <Coins className="h-4 w-4 text-red-400" />
               {profile.coins.toLocaleString()} {t.coinsLabel}
@@ -140,23 +172,54 @@ export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
           </div>
         </div>
 
+        {/* Spirit Grade Tier Scale (C -> B -> A -> S -> SSS) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-red-950/70 bg-[#0b0507] px-5 py-1.5 text-[10px]">
+          <span className="font-bold uppercase tracking-wider text-zinc-400">
+            Skala Gred Spirit:
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {SPIRIT_GRADE_TIERS.map((tier, idx) => (
+              <React.Fragment key={tier.grade}>
+                <span
+                  className={`rounded border px-1.5 py-0.5 font-display font-bold tracking-wider ${tier.badgeStyleClass}`}
+                >
+                  {tier.grade}{' '}
+                  <span className="font-sans text-[9px] font-medium opacity-85">
+                    {tier.grade === 'SSS' ? '· Terkuat & Paling Langka' : `· ${tier.rarityLabel}`}
+                  </span>
+                </span>
+                {idx < SPIRIT_GRADE_TIERS.length - 1 && (
+                  <span className="text-zinc-600">→</span>
+                )}
+              </React.Fragment>
+            ))}
+          </div>
+        </div>
+
         {/* Spirit Face Portrait Selector Strip */}
         <div className="grid grid-cols-5 gap-2.5 border-b border-red-950/80 bg-[#070405] px-5 py-3">
           {SPIRIT_LIST.map((sp) => {
             const isViewing = sp.id === activeId;
             const isSelected = sp.id === profile.selectedSpiritId;
             const spLevel = profile.spiritLevels[sp.id] || 1;
+            const spUnlocked = isSpiritUnlocked(profile.unlockedSpirits, sp.id);
+            const spCount = profile.spiritCounts?.[sp.id] || 0;
+            const spCdSec = getSpiritCooldownRemainingSec(profile.spiritCooldowns, sp.id, nowMs);
             return (
               <button
                 key={sp.id}
                 onClick={() => {
                   setActiveId(sp.id);
-                  onSelectSpirit(sp.id);
+                  if (spUnlocked && spCdSec === 0) {
+                    onSelectSpirit(sp.id);
+                  }
                 }}
                 className={`group relative flex items-center gap-2.5 rounded-lg border p-2 text-left transition-all cursor-pointer ${
                   isViewing
                     ? 'border-red-500 bg-red-950/55 shadow-md shadow-red-950/80'
-                    : 'border-zinc-800 bg-[#0d0709] hover:border-red-900/70'
+                    : spUnlocked && spCdSec === 0
+                      ? 'border-zinc-800 bg-[#0d0709] hover:border-red-900/70'
+                      : 'border-zinc-900 bg-[#090608] opacity-80 hover:border-amber-600/60'
                 }`}
               >
                 <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-red-900/60 bg-black">
@@ -165,18 +228,44 @@ export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
                     level={spLevel}
                     showBadge
                     compact
-                    className="h-full w-full transition-transform duration-200 group-hover:scale-105"
+                    className={`h-full w-full transition-transform duration-200 group-hover:scale-105 ${
+                      !spUnlocked || spCdSec > 0 ? 'grayscale opacity-50' : ''
+                    }`}
                   />
+                  {!spUnlocked ? (
+                    <div className="absolute inset-0 flex items-center justify-center bg-black/55">
+                      <Lock className="h-4 w-4 text-amber-300" />
+                    </div>
+                  ) : spCdSec > 0 ? (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/72 font-mono-num text-[9px] font-bold text-red-300">
+                      <Clock className="h-3 w-3 mb-0.5 text-red-400" />
+                      <span>{formatCooldownMmSs(spCdSec)}</span>
+                    </div>
+                  ) : null}
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-1">
                     <span className="truncate font-display text-xs sm:text-sm font-bold text-white">
                       {sp.name}
                     </span>
-                    {isSelected && <Check className="h-4 w-4 shrink-0 text-red-400" />}
+                    {isSelected && spUnlocked && spCdSec === 0 && (
+                      <Check className="h-4 w-4 shrink-0 text-red-400" />
+                    )}
                   </div>
-                  <div className="mt-0.5 truncate text-[11px] text-zinc-400">
-                    {sp.role} · Lv.{spLevel}
+                  <div className="mt-0.5 truncate text-[11px] font-mono-num text-zinc-400">
+                    {!spUnlocked
+                      ? `Terkunci · ${SPIRIT_UNLOCK_COSTS[sp.id]} Coin`
+                      : spCdSec > 0
+                        ? `Rehat ${formatCooldownMmSs(spCdSec)}`
+                        : (
+                          <span>
+                            ×{spCount} ·{' '}
+                            <span className={`font-display font-bold ${getSpiritGradeInfo(spLevel).textClass}`}>
+                              {getSpiritGradeInfo(spLevel).grade}
+                            </span>{' '}
+                            (Lv.{spLevel})
+                          </span>
+                        )}
                   </div>
                 </div>
               </button>
@@ -201,8 +290,13 @@ export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
                     {spirit.element} · {spirit.lane}
                   </div>
                   <h3 className="font-display text-xl font-bold text-white">{spirit.name}</h3>
-                  <div className="text-xs font-semibold text-yellow-300">
-                    Wajah Lv.{level}: {currentFace.faceName}
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
+                    <span className={`rounded border px-1.5 py-0.5 font-display text-[10px] font-bold tracking-wider ${currentGrade.badgeStyleClass}`}>
+                      GRED {currentGrade.grade}
+                    </span>
+                    <span className={currentGrade.textClass}>
+                      {currentGrade.rarityLabel} · {currentFace.faceName}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -214,25 +308,28 @@ export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
                   <div>
                     <div className="text-[11px] text-zinc-400">HP Asas</div>
                     <div className="font-mono-num text-sm font-bold text-emerald-400">
-                      {Math.round(spirit.baseStats.hp * (1 + upgradeBonusPct / 100))}
+                      {Math.round(spirit.baseStats.hp * gradeMultiplier)}
                     </div>
                   </div>
                   <div>
                     <div className="text-[11px] text-zinc-400">ATK Roh</div>
                     <div className="font-mono-num text-sm font-bold text-red-400">
-                      {Math.round(spirit.baseStats.atk * (1 + upgradeBonusPct / 100))}
+                      {Math.round(spirit.baseStats.atk * gradeMultiplier)}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] text-zinc-400">Tahap</div>
-                    <div className="font-mono-num text-sm font-bold text-zinc-100">
-                      Lv.{level}/10
+                    <div className="text-[11px] text-zinc-400">Gred / Kuasa</div>
+                    <div className={`font-display text-sm font-bold tracking-wider ${currentGrade.textClass}`}>
+                      {currentGrade.grade}{' '}
+                      <span className="font-mono-num text-[11px] text-zinc-300">
+                        ×{gradeMultiplier.toFixed(2)}
+                      </span>
                     </div>
                   </div>
                 </div>
 
                 {/* Next Face Preview */}
-                {nextFace && (
+                {nextFace && nextGrade && (
                   <div className="flex items-center gap-3 rounded-lg border border-red-900/70 bg-[#070405] p-2.5">
                     <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-yellow-500/50">
                       <SpiritFacePortrait
@@ -244,8 +341,10 @@ export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
                       />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-yellow-300">
-                        Muka Baru Seterusnya (Lv.{level + 1})
+                      <div className={`text-[10px] font-bold uppercase tracking-wider ${nextGrade.textClass}`}>
+                        {nextGrade.grade !== currentGrade.grade
+                          ? `Naik Gred → ${nextGrade.grade} (${nextGrade.rarityLabel})`
+                          : `Seterusnya: ${nextGrade.grade} · Lv.${level + 1}`}
                       </div>
                       <div className="truncate text-xs font-bold text-white">
                         {nextFace.faceName}
@@ -254,18 +353,87 @@ export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
                   </div>
                 )}
 
+                {/* Spirit Unlock / Active / Multi-Copy Purchase Controls */}
+                <div className="space-y-2 border-t border-red-950/80 pt-3">
+                  {!activeUnlocked ? (
+                    <>
+                      <div className="rounded-lg border border-amber-500/50 bg-amber-950/25 p-2.5 text-[11px] text-amber-200">
+                        <div className="flex items-center gap-1.5 font-bold">
+                          <Lock className="h-3.5 w-3.5 shrink-0" />
+                          <span>Spirit Terkunci</span>
+                        </div>
+                        <p className="mt-1 text-zinc-300">
+                          Beli dengan Coins atau tewaskan lawan yang memakai <strong>{spirit.name}</strong> di arena untuk mendapatkannya!
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={profile.coins < activeUnlockCost}
+                        onClick={() => onBuySpirit(activeId)}
+                        className="flex w-full items-center justify-center gap-2 rounded-lg bg-amber-500 px-4 py-2.5 text-sm font-bold text-black hover:bg-amber-400 disabled:cursor-not-allowed disabled:bg-zinc-900 disabled:text-zinc-500 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Coins className="h-4 w-4" />
+                        <span className="font-mono-num">
+                          Beli Spirit ({activeUnlockCost} {t.coinsLabel})
+                        </span>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      {activeCooldownSec > 0 && (
+                        <div className="rounded-lg border border-red-500/70 bg-red-950/40 p-2.5 text-[11px] text-red-200">
+                          <div className="flex items-center gap-1.5 font-bold">
+                            <Clock className="h-3.5 w-3.5 shrink-0" />
+                            <span>Rehat Selepas Kalah 3 Ronde</span>
+                          </div>
+                          <div className="mt-0.5 font-mono-num text-amber-300">
+                            Boleh digunakan semula dalam {formatCooldownMmSs(activeCooldownSec)}
+                          </div>
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between text-xs text-zinc-300">
+                        <span>Dimiliki dalam Koleksi</span>
+                        <span className="font-mono-num font-bold text-amber-300">×{activeCount} Spirit</span>
+                      </div>
+                      {activeCooldownSec === 0 && profile.selectedSpiritId !== activeId && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectSpirit(activeId)}
+                          className="flex w-full items-center justify-center gap-2 rounded-lg border border-emerald-500/60 bg-emerald-600/25 px-4 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-600/40 cursor-pointer"
+                        >
+                          <Check className="h-4 w-4" />
+                          <span>Pilih Untuk Bertarung</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={profile.coins < activeUnlockCost}
+                        onClick={() => onBuySpirit(activeId)}
+                        className="flex w-full items-center justify-center gap-2 rounded-lg border border-amber-500/60 bg-amber-950/35 px-4 py-2 text-xs font-bold text-amber-200 hover:bg-amber-900/45 disabled:cursor-not-allowed disabled:border-zinc-800 disabled:bg-zinc-900 disabled:text-zinc-500 cursor-pointer"
+                      >
+                        <Coins className="h-3.5 w-3.5" />
+                        <span className="font-mono-num">
+                          Beli Tambahan +1 ({activeUnlockCost} {t.coinsLabel})
+                        </span>
+                      </button>
+                    </>
+                  )}
+                </div>
+
                 {/* Upgrade Button (Free at Age 18 or Diamond) */}
                 <button
-                  disabled={isMaxLevel || (!canClaimAge18Free && profile.diamonds < upgradeCost)}
+                  disabled={!activeUnlocked || isMaxLevel || (!canClaimAge18Free && profile.diamonds < upgradeCost)}
                   onClick={() => onUpgradeSpirit(activeId)}
                   className={`flex w-full items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-bold text-white disabled:cursor-not-allowed disabled:bg-zinc-900 disabled:text-zinc-500 transition-colors cursor-pointer whitespace-nowrap ${
-                    canClaimAge18Free && !isMaxLevel
+                    canClaimAge18Free && !isMaxLevel && activeUnlocked
                       ? 'bg-gradient-to-r from-red-600 to-amber-600 hover:from-red-500 hover:to-amber-500 shadow-lg shadow-red-950'
                       : 'bg-red-600 hover:bg-red-500'
                   }`}
                 >
                   <ArrowUpCircle className="h-4 w-4" />
-                  {isMaxLevel ? (
+                  {!activeUnlocked ? (
+                    <span>Buka Spirit Dahulu</span>
+                  ) : isMaxLevel ? (
                     <span>{t.maxLevel}</span>
                   ) : canClaimAge18Free ? (
                     <span>PERCUMA (Umur 18) · Muka Baru!</span>
@@ -286,10 +454,11 @@ export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
                       const lv = idx + 1;
                       const unlockedFace = lv <= level;
                       const fInfo = getSpiritFaceForm(activeId, lv);
+                      const fGrade = getSpiritGradeInfo(lv);
                       return (
                         <div
                           key={lv}
-                          title={`Lv.${lv}: ${fInfo.faceName}${unlockedFace ? ' (Terbuka)' : ' (Terkunci)'}`}
+                          title={`Gred ${fGrade.grade} (Lv.${lv}): ${fInfo.faceName}${unlockedFace ? ' (Terbuka)' : ' (Terkunci)'}`}
                           className={`relative overflow-hidden rounded-md border ${
                             lv === level
                               ? 'border-yellow-400'

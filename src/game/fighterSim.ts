@@ -1,4 +1,5 @@
-import { SPIRITS, SPIRIT_LIST } from '../data/spirits.ts';
+import { BOT_DIFFICULTY_MAP } from '../data/arenaConfig.ts';
+import { getSpiritGradeInfo, SPIRITS, SPIRIT_LIST } from '../data/spirits.ts';
 import {
   FightCalloutKind,
   FighterAction,
@@ -8,7 +9,7 @@ import {
   FightSnapshot,
   HitHeight,
 } from '../types/fighter.ts';
-import { GameMode, SpiritId } from '../types/game.ts';
+import { BotDifficulty, GameMode, SpiritId } from '../types/game.ts';
 
 export const STAGE_HALF_X = 7.4;
 export const GRAVITY = -34;
@@ -20,8 +21,11 @@ export interface FighterAudioHook {
   onBlock?: () => void;
   onParry?: () => void;
   onSummonCry?: (spiritId: SpiritId, isEnemy: boolean, intensity: number) => void;
+  onSpecialReady?: (spiritId: SpiritId, isEnemy: boolean) => void;
+  onSpecialUnleash?: (slot: 1 | 2 | 3, spiritId: SpiritId, isPlayer: boolean) => void;
   onRageStart?: (spiritId: SpiritId, isEnemy: boolean) => void;
   onRageImpact?: (spiritId: SpiritId, hitCount: number) => void;
+  onTeamComboStart?: (leadSpiritId: SpiritId, isEnemy: boolean) => void;
   onKo?: () => void;
   onCallout?: (kind: FightCalloutKind) => void;
 }
@@ -257,6 +261,8 @@ export class FighterSimEngine {
   private phaseTimer = 0;
   private hooks: FighterAudioHook;
   private p1BaseLevel: number;
+  private botDifficulty: BotDifficulty;
+  private teamComboHitsTriggered = 0;
 
   constructor(
     mode: GameMode,
@@ -269,9 +275,12 @@ export class FighterSimEngine {
     },
     p2SpiritOverride?: SpiritId,
     hooks: FighterAudioHook = {},
+    botDifficulty: BotDifficulty = 'normal',
   ) {
     this.hooks = hooks;
     this.p1BaseLevel = p1Config.spiritLevel;
+    this.botDifficulty = botDifficulty;
+    const diffSpec = BOT_DIFFICULTY_MAP[botDifficulty];
 
     const rivals = SPIRIT_LIST.map((sp) => sp.id).filter((id) => id !== p1Config.spiritId);
     const p2SpiritId =
@@ -308,14 +317,14 @@ export class FighterSimEngine {
       p2SpiritId,
       p2Skin.id,
       p2Level,
-      mode === 'ranked',
+      mode === 'ranked' || botDifficulty === 'sukar',
       false,
       3.2,
       -1,
-      1.0,
+      diffSpec.powerScale,
     );
 
-    const maxRoundsToWin = mode === 'arcade' ? 3 : 2;
+    const maxRoundsToWin = mode === 'training' ? 2 : 3;
     this.state = {
       mode,
       phase: 'intro',
@@ -323,7 +332,8 @@ export class FighterSimEngine {
       maxRoundsToWin,
       stageNumber: 1,
       opponentsDefeated: 0,
-      enemyPowerScale: 1.0,
+      defeatedSpiritIds: [],
+      enemyPowerScale: diffSpec.powerScale,
       nextChallengerBanner: null,
       roundTimer: ROUND_SECONDS,
       elapsedSec: 0,
@@ -332,6 +342,8 @@ export class FighterSimEngine {
       cameraFocusSide: null,
       cinematicTimer: 0,
       cinematicBanner: null,
+      mangaFx: null,
+      alliedStands: [],
       slowMoScale: 1,
       winner: null,
       p1,
@@ -372,7 +384,8 @@ export class FighterSimEngine {
     powerScale = 1.0,
   ): FighterSimEntity {
     const def = SPIRITS[spiritId];
-    const lvlScale = 1 + (Math.max(1, spiritLevel) - 1) * 0.045;
+    const gradeMul = getSpiritGradeInfo(spiritLevel).statMultiplier;
+    const lvlScale = 1 + (gradeMul - 1) * 0.42;
     const maxHp = Math.round((950 + def.baseStats.hp * 0.14) * lvlScale * powerScale);
     return {
       id,
@@ -391,9 +404,10 @@ export class FighterSimEngine {
       maxHp,
       whiteHp: maxHp,
       heat: 35,
+      teamGauge: isPlayer ? 55 : 25,
       roundsWon: 0,
       atkScale: powerScale,
-      speedScale: isPlayer ? 1.05 : Math.min(1.28, 0.96 + (powerScale - 1) * 0.25),
+      speedScale: isPlayer ? 1.08 : Math.min(1.28, 0.98 + (powerScale - 1) * 0.25),
       action: 'idle',
       actionTimer: 0,
       actionDuration: 0,
@@ -404,6 +418,7 @@ export class FighterSimEngine {
       parryWindow: 0,
       airJumpsLeft: 1,
       airDashUsed: false,
+      justLanded: 0,
       comboBuffer: null,
       comboBufferTimer: 0,
       comboHits: 0,
@@ -434,6 +449,7 @@ export class FighterSimEngine {
       f.hp = f.maxHp;
       f.whiteHp = f.maxHp;
       f.heat = Math.max(35, f.heat * 0.5);
+      f.teamGauge = f.isPlayer ? Math.max(55, f.teamGauge) : 25;
       f.action = 'idle';
       f.actionTimer = 0;
       f.actionDuration = 0;
@@ -444,6 +460,7 @@ export class FighterSimEngine {
       f.parryWindow = 0;
       f.airJumpsLeft = 1;
       f.airDashUsed = false;
+      f.justLanded = 0;
       f.comboBuffer = null;
       f.comboBufferTimer = 0;
       f.comboHits = 0;
@@ -464,6 +481,8 @@ export class FighterSimEngine {
     this.state.projectiles = [];
     this.state.impacts = [];
     this.state.cinematicBanner = null;
+    this.state.mangaFx = null;
+    this.state.alliedStands = [];
     this.state.cinematicTimer = 0;
     this.state.cameraZoom = 0;
     this.state.cameraFocusSide = null;
@@ -472,9 +491,11 @@ export class FighterSimEngine {
 
   private advanceToNextChallenger(): void {
     const s = this.state;
+    s.defeatedSpiritIds.push(s.p2.spiritId);
     s.opponentsDefeated += 1;
     s.stageNumber += 1;
-    s.enemyPowerScale = Number((1 + (s.stageNumber - 1) * 0.22).toFixed(2));
+    const baseDiffScale = BOT_DIFFICULTY_MAP[this.botDifficulty].powerScale;
+    s.enemyPowerScale = Number((baseDiffScale * (1 + (s.stageNumber - 1) * 0.22)).toFixed(2));
 
     const candidates = SPIRIT_LIST.map((sp) => sp.id).filter((id) => id !== s.p2.spiritId);
     const nextSpiritId =
@@ -529,6 +550,8 @@ export class FighterSimEngine {
   public fillBothHeat(): void {
     this.state.p1.heat = 100;
     this.state.p2.heat = 100;
+    this.state.p1.teamGauge = 100;
+    this.state.p2.teamGauge = 100;
     this.state.p1.cooldowns = [0, 0, 0];
     this.state.p2.cooldowns = [0, 0, 0];
     this.state.p1.specialCharges = this.state.p1.maxSpecialCharges;
@@ -589,6 +612,32 @@ export class FighterSimEngine {
     return (f.heat >= 100 || f.hp / f.maxHp <= 0.34) && f.cooldowns[2] <= 0;
   }
 
+  public canTeamCombo(f: FighterSimEntity): boolean {
+    return this.state.mode === 'training' ? true : f.teamGauge >= 100;
+  }
+
+  private pushMangaFx(
+    kind: 'special' | 'rage' | 'team_combo',
+    f: FighterSimEntity,
+    subText: string,
+    sfxText: string,
+    duration: number,
+    allies?: SpiritId[],
+  ): void {
+    this.state.mangaFx = {
+      id: this.idCounter++,
+      kind,
+      sfxText,
+      subText,
+      fighterName: f.name,
+      spiritId: f.spiritId,
+      side: f.id,
+      allies,
+      age: 0,
+      duration,
+    };
+  }
+
   public step(rawDt: number, p1Input: FighterInput): void {
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
     const s = this.state;
@@ -600,6 +649,12 @@ export class FighterSimEngine {
     for (let i = s.impacts.length - 1; i >= 0; i--) {
       s.impacts[i].age += dt;
       if (s.impacts[i].age >= s.impacts[i].duration) s.impacts.splice(i, 1);
+    }
+    if (s.mangaFx) {
+      s.mangaFx.age += dt;
+      if (s.mangaFx.age >= s.mangaFx.duration) {
+        s.mangaFx = null;
+      }
     }
 
     if (s.hitStopTimer > 0) {
@@ -678,6 +733,9 @@ export class FighterSimEngine {
         } else if (s.p1.roundsWon >= s.maxRoundsToWin || s.p2.roundsWon >= s.maxRoundsToWin) {
           s.phase = 'match_over';
           s.winner = s.p1.roundsWon >= s.maxRoundsToWin ? 'p1' : 'p2';
+          if (s.winner === 'p1' && s.mode !== 'training') {
+            s.defeatedSpiritIds.push(s.p2.spiritId);
+          }
         } else {
           s.round += 1;
           this.resetPositionsForRound();
@@ -749,16 +807,18 @@ export class FighterSimEngine {
 
   private updateFacing(f: FighterSimEntity, opp: FighterSimEntity): void {
     const canTurn =
-      f.y <= 0.12 &&
+      f.y <= 0.14 &&
       (f.action === 'idle' ||
         f.action === 'walk_fwd' ||
         f.action === 'walk_back' ||
         f.action === 'crouch' ||
+        f.action === 'crouch_slide' ||
         f.action === 'block' ||
         f.action === 'crouch_block' ||
         f.action === 'special_brace' ||
-        f.action === 'jump');
-    if (canTurn && Math.abs(opp.x - f.x) > 0.12) {
+        f.action === 'jump' ||
+        f.action === 'wall_jump');
+    if (canTurn && Math.abs(opp.x - f.x) > 0.1) {
       f.facing = opp.x >= f.x ? 1 : -1;
     }
   }
@@ -775,6 +835,7 @@ export class FighterSimEngine {
     this.aiThinkTimer -= dt;
     if (this.aiThinkTimer > 0) return this.aiAction;
 
+    const diffSpec = BOT_DIFFICULTY_MAP[this.botDifficulty];
     const p2 = s.p2;
     const p1 = s.p1;
     const dist = Math.abs(p1.x - p2.x);
@@ -783,24 +844,34 @@ export class FighterSimEngine {
     const isZoner = p2.spiritId === 'bara' || p2.spiritId === 'panah';
     const isTank = p2.spiritId === 'benteng';
 
-    const aggr = Math.min(
-      0.95,
-      (s.mode === 'ranked' ? 0.78 : s.mode === 'arcade' ? 0.56 + stageBoost : s.mode === 'classic' ? 0.54 : 0.42) +
-        (isRush ? 0.08 : 0),
+    const aggr = Math.max(
+      0.18,
+      Math.min(
+        0.96,
+        (s.mode === 'ranked' ? 0.72 : s.mode === 'arcade' ? 0.56 + stageBoost : s.mode === 'classic' ? 0.54 : 0.42) +
+          diffSpec.aggrOffset +
+          (isRush ? 0.08 : 0),
+      ),
     );
-    const blockProb = Math.min(
-      0.78,
-      (s.mode === 'ranked' ? 0.56 : s.mode === 'arcade' ? 0.34 + stageBoost * 0.85 : 0.34) +
-        (isTank ? 0.14 : 0),
+    const blockProb = Math.max(
+      0.08,
+      Math.min(
+        0.84,
+        (s.mode === 'ranked' ? 0.48 : s.mode === 'arcade' ? 0.34 + stageBoost * 0.7 : 0.34) +
+          diffSpec.blockOffset +
+          (isTank ? 0.14 : 0),
+      ),
     );
     const dirToPlayer = p1.x >= p2.x ? 1 : -1;
 
-    const minThink = Math.max(0.085, (s.mode === 'ranked' ? 0.15 : 0.23 - stageBoost * 0.22));
-    this.aiThinkTimer = minThink + Math.random() * Math.max(0.07, 0.18 - stageBoost * 0.12);
+    const minThink = Math.max(0.065, diffSpec.minThinkMs / 1000 - stageBoost * 0.18);
+    const spreadThink = Math.max(0.05, diffSpec.thinkSpreadMs / 1000 - stageBoost * 0.1);
+    this.aiThinkTimer = minThink + Math.random() * spreadThink;
     const cmd: FighterInput = { moveX: 0, moveY: 0 };
 
-    // Air tech flip out of juggles at higher tiers
-    if (p2.action === 'launched' && p2.y > 0.4 && p2.vy < 1 && p2.juggleCount >= 1 && Math.random() < 0.35 + stageBoost) {
+    // Air tech flip out of juggles at higher tiers / difficulties
+    const airTechChance = Math.max(0, 0.32 + diffSpec.airTechBonus + stageBoost);
+    if (p2.action === 'launched' && p2.y > 0.4 && p2.vy < 1 && p2.juggleCount >= 1 && Math.random() < airTechChance) {
       cmd.dash = 'back';
       cmd.moveY = 1;
       this.aiAction = cmd;
@@ -819,7 +890,8 @@ export class FighterSimEngine {
       return cmd;
     }
 
-    if (this.canRageArt(p2) && dist < 4.8 && Math.random() < (s.mode === 'ranked' || s.stageNumber >= 3 ? 0.38 : 0.2)) {
+    const rageChance = Math.min(0.68, diffSpec.rageProb + (s.stageNumber >= 3 ? 0.1 : 0));
+    if (this.canRageArt(p2) && dist < 4.8 && Math.random() < rageChance) {
       cmd.rageArt = true;
       this.aiAction = cmd;
       return cmd;
@@ -827,7 +899,7 @@ export class FighterSimEngine {
 
     if (dist < 2.65) {
       const r = Math.random();
-      if (p1.y > 1.0 && r < 0.6) {
+      if (p1.y > 1.0 && r < 0.58 + diffSpec.specialAggroBonus) {
         cmd.kick = true; // Anti-air
       } else if (r < aggr * 0.44) {
         cmd.punch = true;
@@ -835,27 +907,29 @@ export class FighterSimEngine {
       } else if (r < aggr * 0.72) {
         cmd.kick = true;
         if (Math.random() < (p2.spiritId === 'bayang' ? 0.58 : 0.35)) cmd.moveY = -1;
-      } else if (r < aggr * 0.88 && this.canUseSpecial(p2, 1)) {
+      } else if (r < Math.min(0.96, aggr * 0.88 + diffSpec.specialAggroBonus) && this.canUseSpecial(p2, 1)) {
         cmd.special1 = true;
-      } else if (r < aggr * 0.98 && this.canUseSpecial(p2, 2)) {
+      } else if (r < Math.min(0.99, aggr * 0.98 + diffSpec.specialAggroBonus) && this.canUseSpecial(p2, 2)) {
         cmd.special2 = true;
       } else {
         cmd.block = true;
       }
     } else if (dist < 5.2) {
       const r = Math.random();
-      if (r < (isZoner ? 0.38 : 0.22) && this.canUseSpecial(p2, 1)) cmd.special1 = true;
-      else if (r < 0.42 && this.canUseSpecial(p2, 2)) cmd.special2 = true;
-      else if (r < 0.54 && p2.y <= 0.05) {
+      if (r < Math.max(0.08, (isZoner ? 0.36 : 0.2) + diffSpec.specialAggroBonus) && this.canUseSpecial(p2, 1)) {
+        cmd.special1 = true;
+      } else if (r < Math.max(0.14, 0.38 + diffSpec.specialAggroBonus) && this.canUseSpecial(p2, 2)) {
+        cmd.special2 = true;
+      } else if (r < 0.54 && p2.y <= 0.05) {
         cmd.moveX = dirToPlayer;
         cmd.moveY = 1;
       } else {
         cmd.moveX = isZoner && Math.random() < 0.25 ? -dirToPlayer : dirToPlayer;
-        if (Math.random() < (isRush ? 0.45 : 0.24)) cmd.dash = 'fwd';
+        if (Math.random() < Math.max(0.06, (isRush ? 0.44 : 0.24) + diffSpec.dashBonus)) cmd.dash = 'fwd';
       }
     } else {
       cmd.moveX = dirToPlayer;
-      if (Math.random() < (isRush ? 0.48 : 0.3)) cmd.dash = 'fwd';
+      if (Math.random() < Math.max(0.08, (isRush ? 0.48 : 0.3) + diffSpec.dashBonus)) cmd.dash = 'fwd';
     }
 
     this.aiAction = cmd;
@@ -863,13 +937,13 @@ export class FighterSimEngine {
   }
 
   private isBusyAttack(action: FighterAction): boolean {
-    return Boolean(MOVE_SPECS[action]);
+    return Boolean(MOVE_SPECS[action]) || action === 'team_combo';
   }
 
   private canCancelIntoCombo(f: FighterSimEntity): boolean {
-    if (!this.isBusyAttack(f.action)) return false;
+    if (!MOVE_SPECS[f.action]) return false;
     const progress = f.actionTimer / Math.max(0.01, f.actionDuration);
-    return progress >= 0.36;
+    return progress >= 0.34;
   }
 
   private resolveDashDir(f: FighterSimEntity, input: FighterInput): 'fwd' | 'back' | null {
@@ -883,19 +957,184 @@ export class FighterSimEngine {
     return input.dash;
   }
 
-  private triggerDash(f: FighterSimEntity, dir: 'fwd' | 'back'): void {
+  private triggerDash(f: FighterSimEntity, dir: 'fwd' | 'back', isLowSlide = false): void {
+    if (isLowSlide && f.y <= 0.06) {
+      f.action = 'crouch_slide';
+      f.actionTimer = 0;
+      f.actionDuration = 0.24;
+      f.vx = f.facing * (dir === 'fwd' ? 14.8 : -11.4) * f.speedScale;
+      f.invulnTimer = 0.18;
+      const sp = SPIRITS[f.spiritId];
+      const skin = sp.skins.find((k) => k.id === f.skinId) || sp.skins[0];
+      this.pushImpact(f.x, 0.22, skin.auraHex, 'dash', f.facing, f.spiritId, 0.26);
+      return;
+    }
+
     f.action = dir === 'fwd' ? 'dash_fwd' : 'dash_back';
     f.actionTimer = 0;
-    f.actionDuration = 0.18;
-    f.vx = f.facing * (dir === 'fwd' ? 14.2 : -12.6) * f.speedScale;
+    f.actionDuration = 0.19;
+    f.vx = f.facing * (dir === 'fwd' ? 14.6 : -12.8) * f.speedScale;
     if (f.y > 0.1) {
-      f.vy = Math.max(f.vy, 3.2);
+      f.vy = Math.max(f.vy, 3.6);
       f.airDashUsed = true;
     }
-    f.invulnTimer = dir === 'back' ? 0.17 : 0.1;
+    f.invulnTimer = dir === 'back' ? 0.18 : 0.11;
     const sp = SPIRITS[f.spiritId];
     const skin = sp.skins.find((k) => k.id === f.skinId) || sp.skins[0];
     this.pushImpact(f.x, Math.max(0.35, f.y + 0.5), skin.auraHex, 'dash', f.facing, f.spiritId, 0.24);
+  }
+
+  private triggerTeamCombo(f: FighterSimEntity, opp: FighterSimEntity): void {
+    if (!this.canTeamCombo(f)) return;
+    if (this.state.mode !== 'training') {
+      f.teamGauge = 0;
+    }
+
+    const squadOrder: SpiritId[] = [
+      f.spiritId,
+      ...SPIRIT_LIST.map((sp) => sp.id).filter((id) => id !== f.spiritId),
+    ];
+
+    f.action = 'team_combo';
+    f.actionTimer = 0;
+    f.actionDuration = 1.62;
+    f.invulnTimer = 1.65;
+    f.vx = f.facing * 2.4;
+    f.standTimer = 1.9;
+    f.standSlot = 3;
+    f.standShout = 'SERUAN 5 ROH PENJAGA!';
+    f.standOffsetX = -f.facing * 1.45;
+    this.teamComboHitsTriggered = 0;
+
+    // Position all 5 Guardian Spirits simultaneously in a coordinated pincer circle around the opponent!
+    const anchorX = Math.max(-STAGE_HALF_X + 1.1, Math.min(STAGE_HALF_X - 1.1, opp.x));
+    const dir = f.x <= anchorX ? 1 : -1;
+    const offsets: Array<{ dx: number; dy: number; dz: number; slot: 1 | 2 | 3 }> = [
+      { dx: -dir * 2.1, dy: 0.45, dz: -0.75, slot: 3 },
+      { dx: -dir * 1.35, dy: 1.55, dz: 0.95, slot: 1 },
+      { dx: dir * 1.65, dy: 0.35, dz: -0.95, slot: 2 },
+      { dx: dir * 1.45, dy: 1.75, dz: 0.95, slot: 2 },
+      { dx: 0, dy: 2.65, dz: -1.15, slot: 3 },
+    ];
+
+    this.state.alliedStands = squadOrder.map((spiritId, idx) => {
+      const o = offsets[idx] || offsets[0];
+      const sx = Math.max(-STAGE_HALF_X + 0.3, Math.min(STAGE_HALF_X - 0.3, anchorX + o.dx));
+      return {
+        spiritId,
+        x: sx,
+        y: o.dy,
+        z: o.dz,
+        facing: sx <= anchorX ? 1 : -1,
+        phaseOffset: idx * 1.25,
+        slot: o.slot,
+        striking: idx === 0,
+      };
+    });
+
+    this.state.cinematicTimer = 0.68;
+    this.state.cameraZoom = 0.95;
+    this.state.cameraFocusSide = f.id;
+    this.state.cinematicBanner = {
+      side: f.id,
+      fighterName: f.name,
+      spiritId: f.spiritId,
+      moveName: 'KOMBO PASUKAN 5v5 · SERBUAN 5 ROH',
+      shout: 'ORA ORA ORA!! vs MUDA MUDA MUDA!!',
+    };
+    this.pushMangaFx(
+      'team_combo',
+      f,
+      '5v5 KOMBO KOORDINASI ROH PENJAGA',
+      'オラオラオラ!! · 無駄無駄無駄!!',
+      1.75,
+      squadOrder,
+    );
+    this.pushCallout('team_combo', 'ORA ORA vs MUDA MUDA!', '5 ROH PENJAGA SERENTAK', f.id, 1.5);
+    this.hooks.onTeamComboStart?.(f.spiritId, !f.isPlayer);
+    this.pushImpact(anchorX, 1.4, '#c084fc', 'stand_rush', f.facing, f.spiritId, 0.55);
+  }
+
+  private stepTeamCombo(f: FighterSimEntity, opp: FighterSimEntity, dt: number): void {
+    f.actionTimer += dt;
+    f.vx *= Math.pow(0.06, dt);
+    this.updatePhysics(f, dt);
+
+    const progress = f.actionTimer / Math.max(0.01, f.actionDuration);
+    const milestones = [0.16, 0.32, 0.48, 0.64, 0.82];
+    const anchorX = Math.max(-STAGE_HALF_X + 1.0, Math.min(STAGE_HALF_X - 1.0, opp.x));
+
+    // Keep all 5 Spirits actively converging and striking around the enemy
+    this.state.alliedStands.forEach((unit, idx) => {
+      const orbitAngle = progress * Math.PI * 1.4 + unit.phaseOffset;
+      const radius = progress > 0.78 ? 1.05 : 1.75 - progress * 0.45;
+      unit.x = Math.max(-STAGE_HALF_X + 0.3, Math.min(STAGE_HALF_X - 0.3, anchorX + Math.cos(orbitAngle) * radius));
+      unit.y = Math.max(0.25, 0.4 + Math.abs(Math.sin(orbitAngle * 1.3)) * 1.85);
+      unit.facing = unit.x <= opp.x ? 1 : -1;
+      unit.striking = idx <= this.teamComboHitsTriggered;
+    });
+
+    while (
+      this.teamComboHitsTriggered < milestones.length &&
+      progress >= milestones[this.teamComboHitsTriggered]
+    ) {
+      const hitIdx = this.teamComboHitsTriggered;
+      this.teamComboHitsTriggered += 1;
+      const spirit = this.state.alliedStands[hitIdx]?.spiritId || f.spiritId;
+      const spDef = SPIRITS[spirit];
+      const isFinal = hitIdx === milestones.length - 1;
+      const dir: 1 | -1 = opp.x >= f.x ? 1 : -1;
+
+      if (opp.action !== 'ko') {
+        const gradeAtkMul = 1 + (getSpiritGradeInfo(f.spiritLevel).statMultiplier - 1) * 0.34;
+        const dmg = Math.round((isFinal ? 138 : 54) * f.atkScale * gradeAtkMul);
+        opp.hp = Math.max(0, opp.hp - dmg);
+        opp.hitFlash = 1.0;
+        f.comboHits += 1;
+        f.comboDamage += dmg;
+        f.comboResetTimer = 1.8;
+        if (f.isPlayer) {
+          this.state.p1Stats.hitsLanded += 1;
+          this.state.p1Stats.damageDealt += dmg;
+          this.state.p1Stats.maxCombo = Math.max(this.state.p1Stats.maxCombo, f.comboHits);
+        }
+
+        if (isFinal) {
+          opp.action = 'launched';
+          opp.vx = dir * 10.6;
+          opp.vy = 13.6;
+          opp.juggleCount += 1;
+          this.state.hitStopTimer = 0.14;
+          this.state.cameraZoom = 0.92;
+          this.state.cameraFocusSide = opp.id;
+          this.pushImpact(opp.x, Math.max(1.2, opp.y + 1.2), '#fde047', 'rage', dir, spirit, 0.75);
+          this.hooks.onRageImpact?.(spirit, 5);
+        } else {
+          opp.action = opp.y > 0.2 ? 'launched' : 'hitstun';
+          opp.hitStunTimer = 0.36;
+          opp.vx = dir * 0.8;
+          opp.vy = opp.y > 0.2 ? 4.8 : 0;
+          this.state.hitStopTimer = 0.045;
+          this.state.cameraZoom = 0.52;
+          this.state.cameraFocusSide = opp.id;
+          this.pushImpact(
+            opp.x + (Math.random() - 0.5) * 0.6,
+            Math.max(1.0, opp.y + 1.15 + (Math.random() - 0.5) * 0.5),
+            spDef.skins[0].auraHex,
+            'stand_rush',
+            dir,
+            spirit,
+            0.38,
+          );
+          this.hooks.onHit?.('heavy', spirit);
+        }
+      }
+    }
+
+    if (f.actionTimer >= f.actionDuration) {
+      f.action = f.y > 0.05 ? 'jump' : 'idle';
+      this.state.alliedStands = [];
+    }
   }
 
   private startSpecialReady(
@@ -915,19 +1154,26 @@ export class FighterSimEngine {
 
     f.action = 'special_ready';
     f.actionTimer = 0;
-    f.actionDuration = 0.38;
+    f.actionDuration = 0.42;
     f.hitDone = false;
     f.pendingSpecial = specialAction;
     f.vx *= 0.25;
-    f.standTimer = 1.6;
+    f.standTimer = 1.75;
     f.standSlot = slot;
     f.standShout = skill.standShout;
     f.standOffsetX = -f.facing * 1.35;
 
-    this.state.cameraZoom = 0.46;
+    this.state.cameraZoom = 0.54;
     this.state.cameraFocusSide = f.id;
-    this.pushImpact(f.x, Math.max(1.0, f.y + 1.15), skin.auraHex, 'spirit', f.facing, f.spiritId, 0.38);
-    this.hooks.onSummonCry?.(f.spiritId, !f.isPlayer, 0.96);
+    this.pushImpact(f.x, Math.max(1.0, f.y + 1.15), skin.auraHex, 'stand_rush', f.facing, f.spiritId, 0.44);
+    this.pushMangaFx(
+      'special',
+      f,
+      this.state.mode === 'training' ? skill.name : `${skill.name} · Baki ${f.specialCharges}/3`,
+      slot === 2 ? 'ドドドド! · MENACING' : 'ゴゴゴゴ · STAND READY!',
+      0.92,
+    );
+    this.hooks.onSpecialReady?.(f.spiritId, !f.isPlayer);
     this.pushCallout(
       'special_ready',
       f.isPlayer ? 'SERUAN SPECIAL!' : 'AWAS! LAWAN SEDIA!',
@@ -949,7 +1195,7 @@ export class FighterSimEngine {
     if (oppCanBrace) {
       opp.action = 'special_brace';
       opp.actionTimer = 0;
-      opp.actionDuration = 0.4;
+      opp.actionDuration = 0.42;
       opp.vx *= 0.2;
       opp.facing = f.x >= opp.x ? 1 : -1;
     }
@@ -959,34 +1205,36 @@ export class FighterSimEngine {
     const spec = MOVE_SPECS[action];
     f.action = action;
     f.actionTimer = 0;
-    f.actionDuration = (spec?.duration ?? 0.35) / Math.max(0.9, Math.min(1.18, f.speedScale));
+    f.actionDuration = (spec?.duration ?? 0.35) / Math.max(0.92, Math.min(1.2, f.speedScale));
     f.hitDone = false;
 
     if (spec?.lungeVx) {
       f.vx = f.facing * spec.lungeVx * f.speedScale;
     }
     if (spec?.isAirSlam && f.y > 0.1) {
-      f.vy = Math.min(f.vy, -8.5);
+      f.vy = Math.min(f.vy, -9.2);
     }
 
     if (spiritSlot) {
       const sp = SPIRITS[f.spiritId];
       const skill =
         spiritSlot === 3 && f.useLatestSkill ? sp.latestSkill : sp.skills[spiritSlot - 1] || sp.skills[0];
-      f.standTimer = spiritSlot === 3 ? 1.85 : 1.15;
+      f.standTimer = spiritSlot === 3 ? 1.95 : 1.25;
       f.standSlot = spiritSlot;
       f.standShout = skill.standShout;
       f.standOffsetX = f.facing * (spiritSlot === 3 ? -1.45 : 1.35);
 
       if (spiritSlot === 1) {
         f.cooldowns[0] = f.maxCooldowns[0];
+        this.hooks.onSpecialUnleash?.(1, f.spiritId, f.isPlayer);
+        this.pushImpact(f.x + f.facing * 0.85, Math.max(1.1, f.y + 1.2), skill.auraHex, 'stand_rush', f.facing, f.spiritId, 0.38);
         if (f.spiritId === 'bara' || f.spiritId === 'panah') {
           this.state.projectiles.push({
             id: this.idCounter++,
             owner: f.id,
             x: f.x + f.facing * 0.95,
             y: Math.max(1.2, f.y + 1.25),
-            vx: f.facing * (f.spiritId === 'panah' ? 18.5 : 14.2),
+            vx: f.facing * (f.spiritId === 'panah' ? 19.2 : 14.8),
             damage: Math.round(135 * f.atkScale),
             color: skill.auraHex,
             spiritId: f.spiritId,
@@ -996,12 +1244,14 @@ export class FighterSimEngine {
         }
       } else if (spiritSlot === 2) {
         f.cooldowns[1] = f.maxCooldowns[1];
+        this.hooks.onSpecialUnleash?.(2, f.spiritId, f.isPlayer);
+        this.pushImpact(f.x + f.facing * 0.9, Math.max(1.1, f.y + 1.25), skill.auraHex, 'stand_rush', f.facing, f.spiritId, 0.44);
       } else if (spiritSlot === 3) {
         f.cooldowns[2] = f.maxCooldowns[2];
         f.heat = Math.max(0, f.heat - 100);
         if (f.isPlayer) this.state.p1Stats.rageUsed += 1;
-        this.state.cinematicTimer = 0.62;
-        this.state.cameraZoom = 1.0;
+        this.state.cinematicTimer = 0.85;
+        this.state.cameraZoom = 1.04;
         this.state.cameraFocusSide = f.id;
         this.state.cinematicBanner = {
           side: f.id,
@@ -1010,8 +1260,16 @@ export class FighterSimEngine {
           moveName: skill.name,
           shout: skill.standShout,
         };
+        this.pushMangaFx(
+          'rage',
+          f,
+          skill.name,
+          f.isPlayer ? 'オラオラオラ!! · ULTIMATE CUT!' : '無駄無駄無駄!! · RIVAL ULTIMATE!',
+          1.45,
+        );
+        this.hooks.onSpecialUnleash?.(3, f.spiritId, f.isPlayer);
         this.hooks.onRageStart?.(f.spiritId, !f.isPlayer);
-        this.pushCallout('rage_art', 'RAGE ART!', skill.standShout, f.id, 1.4);
+        this.pushCallout('rage_art', 'ULTIMATE ROH!', skill.standShout, f.id, 1.4);
       }
     }
   }
@@ -1021,6 +1279,7 @@ export class FighterSimEngine {
     f.invulnTimer = Math.max(0, f.invulnTimer - dt);
     f.parryWindow = Math.max(0, f.parryWindow - dt);
     f.standTimer = Math.max(0, f.standTimer - dt);
+    f.justLanded = Math.max(0, f.justLanded - dt);
     f.guardHealth = Math.min(100, f.guardHealth + (f.action === 'block' || f.action === 'crouch_block' ? 0 : 12 * dt));
     for (let i = 0; i < 3; i++) {
       f.cooldowns[i] = Math.max(0, f.cooldowns[i] - dt);
@@ -1038,8 +1297,11 @@ export class FighterSimEngine {
       if (f.comboBufferTimer <= 0) f.comboBuffer = null;
     }
 
-    // Buffer attack & dash inputs smoothly
-    if (input.punch) {
+    // Buffer attack, dash & 5v5 Team Combo inputs smoothly
+    if (input.teamCombo) {
+      f.comboBuffer = 'team_combo';
+      f.comboBufferTimer = 0.3;
+    } else if (input.punch) {
       f.comboBuffer = 'punch';
       f.comboBufferTimer = 0.28;
     } else if (input.kick) {
@@ -1059,6 +1321,8 @@ export class FighterSimEngine {
     if (f.hp / f.maxHp < 0.45) {
       f.heat = Math.min(100, f.heat + 6.5 * dt);
     }
+    // Gradual squad energy charge in combat (faster in training)
+    f.teamGauge = Math.min(100, f.teamGauge + (this.state.mode === 'training' ? 18 : 2.8) * dt);
 
     if (f.action === 'ko') {
       this.updatePhysics(f, dt);
@@ -1172,22 +1436,39 @@ export class FighterSimEngine {
       return;
     }
 
-    // Flexible Free-Flow Combo, Dash Cancel, Guard Cancel, Jump Cancel & Rage Cancel
+    // Synchronized 5v5 Team Combo coordinated assault state
+    if (f.action === 'team_combo') {
+      this.stepTeamCombo(f, opp, dt);
+      return;
+    }
+
+    // Flexible Free-Flow Combo, Dash Cancel, Guard Cancel, Jump Cancel, Team Combo Cancel & Responsive Recovery Walk
     if (this.isBusyAttack(f.action)) {
       f.actionTimer += dt;
-      f.vx *= Math.pow(0.14, dt);
+      f.vx *= Math.pow(0.18, dt);
+      // Slight responsive directional micro-drift during ground/air strikes so combat never feels frozen
+      if (Math.abs(input.moveX) > 0.2 && f.action !== 'rage_art') {
+        f.vx += input.moveX * 14 * dt;
+      }
 
       const progress = f.actionTimer / Math.max(0.01, f.actionDuration);
 
+      // Instant 5v5 Team Combo cancel!
+      if ((input.teamCombo || f.comboBuffer === 'team_combo') && this.canTeamCombo(f) && progress >= 0.25) {
+        f.comboBuffer = null;
+        this.triggerTeamCombo(f, opp);
+        return;
+      }
+
       // Instant Rage Art cancel anytime during hit confirm
-      if (input.rageArt && this.canRageArt(f) && progress >= 0.3 && f.action !== 'rage_art') {
+      if (input.rageArt && this.canRageArt(f) && progress >= 0.28 && f.action !== 'rage_art') {
         this.startAction(f, 'rage_art', 3);
         this.updatePhysics(f, dt);
         return;
       }
 
       // Guard cancel out of recovery frames
-      if (input.block && progress >= 0.54 && f.action !== 'rage_art') {
+      if (input.block && progress >= 0.5 && f.action !== 'rage_art') {
         f.parryWindow = 0.22;
         f.action = input.moveY < -0.45 ? 'crouch_block' : 'block';
         f.vx = 0;
@@ -1195,20 +1476,39 @@ export class FighterSimEngine {
         return;
       }
 
-      // Dash cancel to chase juggle or evade cleanly!
-      if ((input.dash || f.comboBuffer === 'dash') && progress >= 0.42 && f.action !== 'rage_art') {
+      // Dash / Low-Slide cancel to chase juggle or evade cleanly!
+      if ((input.dash || f.comboBuffer === 'dash') && progress >= 0.38 && f.action !== 'rage_art') {
         f.comboBuffer = null;
         const dir = this.resolveDashDir(f, { ...input, dash: input.dash || 'auto' }) || 'fwd';
-        this.triggerDash(f, dir);
+        this.triggerDash(f, dir, input.moveY < -0.45);
         this.updatePhysics(f, dt);
         return;
       }
 
       // Jump cancel out of Launchers (Uppercut / Special2)!
-      if ((f.action === 'uppercut' || f.action === 'special2') && input.moveY > 0.6 && progress >= 0.56) {
+      if ((f.action === 'uppercut' || f.action === 'special2') && input.moveY > 0.58 && progress >= 0.5) {
         f.vy = 15.2;
-        f.vx = input.moveX * 6.4;
+        f.vx = input.moveX * 6.8;
         f.action = 'jump';
+        this.updatePhysics(f, dt);
+        return;
+      }
+
+      // Responsive Late-Recovery Movement Cancel (eliminates stiffness at end of swings)
+      if (
+        progress >= 0.74 &&
+        f.y <= 0.05 &&
+        f.action !== 'rage_art' &&
+        (Math.abs(input.moveX) > 0.38 || input.moveY > 0.58)
+      ) {
+        if (input.moveY > 0.58) {
+          f.vy = 15.0;
+          f.vx = input.moveX * 6.6 * f.speedScale;
+          f.action = 'jump';
+        } else {
+          f.action = input.moveX * f.facing > 0 ? 'walk_fwd' : 'walk_back';
+          f.vx = input.moveX * 6.8 * f.speedScale;
+        }
         this.updatePhysics(f, dt);
         return;
       }
@@ -1258,39 +1558,76 @@ export class FighterSimEngine {
       return;
     }
 
-    // Flexible Dash with dash-attack cancel!
-    if (f.action === 'dash_fwd' || f.action === 'dash_back') {
+    // Flexible Dash / Crouch Slide with instant attack, jump & team combo cancels!
+    if (f.action === 'dash_fwd' || f.action === 'dash_back' || f.action === 'crouch_slide') {
       f.actionTimer += dt;
+      if ((input.teamCombo || f.comboBuffer === 'team_combo') && this.canTeamCombo(f)) {
+        f.comboBuffer = null;
+        this.triggerTeamCombo(f, opp);
+        return;
+      }
       if (input.punch) {
-        this.startAction(f, f.action === 'dash_fwd' ? 'punch2' : 'uppercut');
+        this.startAction(f, f.action === 'crouch_slide' || f.action === 'dash_back' ? 'uppercut' : 'punch2');
         this.updatePhysics(f, dt);
         return;
       }
       if (input.kick) {
-        this.startAction(f, 'kick_high');
+        this.startAction(f, f.action === 'crouch_slide' ? 'kick_low' : 'kick_high');
+        this.updatePhysics(f, dt);
+        return;
+      }
+      if (input.moveY > 0.62 && f.y <= 0.05) {
+        f.vy = 15.2;
+        f.vx *= 0.85;
+        f.action = 'jump';
         this.updatePhysics(f, dt);
         return;
       }
       if (f.actionTimer >= f.actionDuration) {
         f.action = f.y > 0.05 ? 'jump' : 'idle';
-        f.vx *= 0.35;
+        f.vx *= 0.42;
       }
       this.updatePhysics(f, dt);
       return;
     }
 
-    // Flexible Airborne Control (Air steer + Double Jump + Air Dash + Air Slam / Flying Kick)
+    // Flexible Airborne Control (Air steer + Fast-Fall + Wall-Jump Rebound + Double Jump Flip + Air Dash + Air Slam)
     if (f.y > 0.05) {
-      if (Math.abs(input.moveX) > 0.15) {
-        const targetVx = input.moveX * 6.4 * f.speedScale;
-        f.vx += (targetVx - f.vx) * Math.min(1, dt * 8.5);
+      if (f.action === 'wall_jump') {
+        f.actionTimer += dt;
+        if (f.actionTimer >= f.actionDuration) f.action = 'jump';
       }
-      if (input.dash && !f.airDashUsed) {
+      if (Math.abs(input.moveX) > 0.14) {
+        const targetVx = input.moveX * 7.2 * f.speedScale;
+        f.vx += (targetVx - f.vx) * Math.min(1, dt * 10.5);
+      }
+      // Fast-fall fluid dive
+      if (input.moveY < -0.58 && f.vy < 2.5) {
+        f.vy += GRAVITY * 1.15 * dt;
+      }
+
+      if ((input.teamCombo || f.comboBuffer === 'team_combo') && this.canTeamCombo(f)) {
+        f.comboBuffer = null;
+        this.triggerTeamCombo(f, opp);
+        return;
+      }
+      // Wall Jump Rebound off stage edges!
+      const nearWall = Math.abs(f.x) >= STAGE_HALF_X - 0.85;
+      if (nearWall && input.moveY > 0.65 && f.vy < 7.5 && f.action !== 'wall_jump') {
+        const pushDir = f.x > 0 ? -1 : 1;
+        f.action = 'wall_jump';
+        f.actionTimer = 0;
+        f.actionDuration = 0.28;
+        f.vx = pushDir * 10.6;
+        f.vy = 14.8;
+        f.airDashUsed = false;
+        this.pushImpact(f.x, f.y + 0.8, '#38bdf8', 'dash', pushDir as 1 | -1, f.spiritId, 0.28);
+      } else if (input.dash && !f.airDashUsed) {
         const dir = this.resolveDashDir(f, input) || 'fwd';
         this.triggerDash(f, dir);
-      } else if (input.moveY > 0.72 && f.vy < 4.5 && f.airJumpsLeft > 0) {
-        f.vy = 13.6;
-        f.vx = input.moveX * 6.2;
+      } else if (input.moveY > 0.72 && f.vy < 5.0 && f.airJumpsLeft > 0) {
+        f.vy = 13.8;
+        f.vx = input.moveX * 6.8;
         f.airJumpsLeft -= 1;
         f.action = 'jump';
       } else if (input.punch) {
@@ -1307,6 +1644,13 @@ export class FighterSimEngine {
       return;
     }
 
+    // Instant 5v5 Team Combo from neutral!
+    if ((input.teamCombo || f.comboBuffer === 'team_combo') && this.canTeamCombo(f)) {
+      f.comboBuffer = null;
+      this.triggerTeamCombo(f, opp);
+      return;
+    }
+
     // Instant Rage Art from neutral
     if (input.rageArt && this.canRageArt(f)) {
       this.startAction(f, 'rage_art', 3);
@@ -1319,7 +1663,7 @@ export class FighterSimEngine {
     if (input.block || holdingBack) {
       if (input.dash) {
         const dir = this.resolveDashDir(f, input) || 'back';
-        this.triggerDash(f, dir);
+        this.triggerDash(f, dir, input.moveY < -0.45);
         this.updatePhysics(f, dt);
         return;
       }
@@ -1353,27 +1697,27 @@ export class FighterSimEngine {
       return;
     }
 
-    // Grounded Dash / Sidestep Evade
+    // Grounded Dash / Crouch Slide Evade
     const dashDir = this.resolveDashDir(f, input);
     if (dashDir) {
-      this.triggerDash(f, dashDir);
+      this.triggerDash(f, dashDir, input.moveY < -0.45);
       this.updatePhysics(f, dt);
       return;
     }
 
     // Responsive Jump / Crouch / Smooth Analog Walk / Special Brace hold
     if (input.moveY > 0.52 && f.y <= 0.02) {
-      f.vy = 15.0;
-      f.vx = input.moveX * 6.4 * f.speedScale;
+      f.vy = 15.2;
+      f.vx = input.moveX * 7.0 * f.speedScale;
       f.action = 'jump';
     } else if (input.moveY < -0.48) {
       f.action = 'crouch';
-      // Allow subtle crouch creep so player never feels glued!
-      f.vx = Math.abs(input.moveX) > 0.25 ? input.moveX * 2.4 : f.vx * Math.pow(0.05, dt);
-    } else if (Math.abs(input.moveX) > 0.14) {
-      const moveSpeed = (input.moveX * f.facing > 0 ? 6.8 : 5.8) * f.speedScale;
+      // Fluid crouch creep
+      f.vx = Math.abs(input.moveX) > 0.22 ? input.moveX * 3.1 : f.vx * Math.pow(0.08, dt);
+    } else if (Math.abs(input.moveX) > 0.12) {
+      const moveSpeed = (input.moveX * f.facing > 0 ? 7.4 : 6.4) * f.speedScale;
       const targetVx = input.moveX * moveSpeed;
-      f.vx += (targetVx - f.vx) * Math.min(1, dt * 18);
+      f.vx += (targetVx - f.vx) * Math.min(1, dt * 20);
       f.action = input.moveX * f.facing > 0 ? 'walk_fwd' : 'walk_back';
     } else if (f.action === 'special_brace') {
       f.actionTimer += dt;
@@ -1390,6 +1734,7 @@ export class FighterSimEngine {
   }
 
   private updatePhysics(f: FighterSimEntity, dt: number): void {
+    const wasAirborne = f.y > 0.04;
     f.x += f.vx * dt;
     if (f.y > 0 || f.vy > 0) {
       f.vy += GRAVITY * dt;
@@ -1399,6 +1744,9 @@ export class FighterSimEngine {
         f.vy = 0;
         f.airJumpsLeft = 1;
         f.airDashUsed = false;
+        if (wasAirborne) {
+          f.justLanded = 0.22;
+        }
       }
     } else {
       f.airJumpsLeft = 1;
@@ -1505,7 +1853,7 @@ export class FighterSimEngine {
     // CLEAN HIT!
     const isCounter = this.isBusyAttack(def.action);
     const dmgScale = Math.max(0.45, 1 - att.comboHits * 0.08);
-    const levelMul = 1 + (att.spiritLevel - 1) * 0.04;
+    const levelMul = 1 + (getSpiritGradeInfo(att.spiritLevel).statMultiplier - 1) * 0.34;
     const rawDamage = spec.damage * levelMul * att.atkScale * dmgScale * (isCounter ? 1.24 : 1.0);
     const finalDmg = Math.max(12, Math.round(rawDamage));
 
@@ -1518,6 +1866,8 @@ export class FighterSimEngine {
     att.comboResetTimer = 1.65;
     att.heat = Math.min(100, att.heat + spec.heatGain);
     def.heat = Math.min(100, def.heat + Math.round(spec.heatGain * 0.65));
+    att.teamGauge = Math.min(100, att.teamGauge + Math.round(spec.heatGain * 0.85));
+    def.teamGauge = Math.min(100, def.teamGauge + Math.round(spec.heatGain * 0.45));
 
     if (att.isPlayer) {
       this.state.p1Stats.hitsLanded += 1;

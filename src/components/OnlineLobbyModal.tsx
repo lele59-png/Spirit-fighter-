@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Bot, Check, Copy, Play, Plus, RefreshCw, Users, Wifi, X } from 'lucide-react';
-import { SPIRIT_LIST, SPIRITS } from '../data/spirits.ts';
+import { getSpiritGradeInfo, SPIRIT_LIST, SPIRITS } from '../data/spirits.ts';
 import { UITranslations } from '../i18n/translations.ts';
 import {
   GameMode,
@@ -349,25 +349,41 @@ export const OnlineLobbyModal: React.FC<OnlineLobbyModalProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2">
-                  {SPIRIT_LIST.map((sp) => (
-                    <button
-                      key={sp.id}
-                      onClick={() => handleChangeSpiritInRoom(sp.id)}
-                      title={sp.name}
-                      className={`h-10 w-10 overflow-hidden rounded-lg border transition-transform cursor-pointer ${
-                        pickedSpirit === sp.id
-                          ? 'scale-105 border-red-500'
-                          : 'border-zinc-800 opacity-70 hover:opacity-100'
-                      }`}
-                    >
-                      <img
-                        src={sp.portraitUrl}
-                        alt={sp.name}
-                        referrerPolicy="no-referrer"
-                        className="h-full w-full object-cover"
-                      />
-                    </button>
-                  ))}
+                  {SPIRIT_LIST.map((sp) => {
+                    const unlocked = Boolean(profile.unlockedSpirits?.includes(sp.id));
+                    const resting = Boolean(
+                      profile.spiritCooldowns?.[sp.id] && (profile.spiritCooldowns[sp.id] || 0) > Date.now(),
+                    );
+                    const disabled = !unlocked || resting;
+                    return (
+                      <button
+                        key={sp.id}
+                        disabled={disabled}
+                        onClick={() => handleChangeSpiritInRoom(sp.id)}
+                        title={
+                          !unlocked
+                            ? `${sp.name} (Terkunci)`
+                            : resting
+                              ? `${sp.name} (Sedang Rehat)`
+                              : sp.name
+                        }
+                        className={`relative h-10 w-10 overflow-hidden rounded-lg border transition-transform ${
+                          disabled
+                            ? 'border-zinc-800 opacity-35 grayscale cursor-not-allowed'
+                            : pickedSpirit === sp.id
+                              ? 'scale-105 border-red-500 cursor-pointer'
+                              : 'border-zinc-800 opacity-70 hover:opacity-100 cursor-pointer'
+                        }`}
+                      >
+                        <img
+                          src={sp.portraitUrl}
+                          alt={sp.name}
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover"
+                        />
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -412,7 +428,11 @@ export const OnlineLobbyModal: React.FC<OnlineLobbyModalProps> = ({
                                 )}
                               </div>
                               <div className="text-xs text-zinc-400">
-                                {sp.name} · {slot.lane.toUpperCase()} · Lv.{slot.spiritLevel}
+                                {sp.name} · {slot.lane.toUpperCase()} ·{' '}
+                                <span className={`font-bold ${getSpiritGradeInfo(slot.spiritLevel).textClass}`}>
+                                  {getSpiritGradeInfo(slot.spiritLevel).grade}
+                                </span>{' '}
+                                <span className="font-mono-num">Lv.{slot.spiritLevel}</span>
                               </div>
                             </div>
                           </div>

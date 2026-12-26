@@ -4,11 +4,13 @@ import {
   Bot,
   Camera,
   Check,
+  Clock,
   Coins,
   Copy,
   Crown,
   Gem,
   Globe,
+  Lock,
   LogIn,
   LogOut,
   Play,
@@ -21,6 +23,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
+import { ArenaSelectModal } from './components/ArenaSelectModal.tsx';
 import { BattleArenaView } from './components/BattleArenaView.tsx';
 import { CameraRegisterModal } from './components/CameraRegisterModal.tsx';
 import { GameIcon } from './components/GameIcon.tsx';
@@ -38,8 +41,27 @@ import { RosterUpgradeModal } from './components/RosterUpgradeModal.tsx';
 import { SimulatorAction, SkinSkillSimulator3D } from './components/SkinSkillSimulator3D.tsx';
 import { SpiritFacePortrait } from './components/SpiritFacePortrait.tsx';
 import { FaceRevealEvent, SpiritFaceRevealModal } from './components/SpiritFaceRevealModal.tsx';
+import {
+  ARENA_STAGE_MAP,
+  BOT_DIFFICULTIES,
+  BOT_DIFFICULTY_MAP,
+  loadSavedArenaStage,
+  loadSavedBotDifficulty,
+  saveArenaStage,
+  saveBotDifficulty,
+} from './data/arenaConfig.ts';
 import { getAgeByYear, getSpiritFaceForm } from './data/spiritFaces.ts';
-import { getDiamondUpgradeCost, SPIRIT_LIST, SPIRITS } from './data/spirits.ts';
+import {
+  formatCooldownMmSs,
+  getDiamondUpgradeCost,
+  getSpiritCooldownRemainingSec,
+  getSpiritGradeInfo,
+  getTotalOwnedSpiritCount,
+  isSpiritUnlocked,
+  SPIRIT_LIST,
+  SPIRIT_UNLOCK_COSTS,
+  SPIRITS,
+} from './data/spirits.ts';
 import { auth, testFirestoreConnection } from './firebase.ts';
 import { soundSynth } from './game/soundSynth.ts';
 import { AppLanguage, LANGUAGE_LABELS, TRANSLATIONS } from './i18n/translations.ts';
@@ -51,6 +73,8 @@ import {
   syncOrCreateCloudProfile,
 } from './services/profileService.ts';
 import {
+  ArenaStageId,
+  BotDifficulty,
   ConnectionMode,
   GameMode,
   OnlineRoomState,
@@ -119,8 +143,13 @@ function SpiritFighterApp() {
   const [profile, setProfile] = useState<PlayerProgression>(() => loadLocalProfile());
   const [selectedMode, setSelectedMode] = useState<GameMode>('arcade');
   const [connectionMode, setConnectionMode] = useState<ConnectionMode>('offline');
+  const [botDifficulty, setBotDifficulty] = useState<BotDifficulty>(() => loadSavedBotDifficulty());
+  const [selectedArena, setSelectedArena] = useState<ArenaStageId>(() => loadSavedArenaStage());
+  const [showArenaSelect, setShowArenaSelect] = useState(false);
 
   const [showRoster, setShowRoster] = useState(false);
+  const [rosterFocusSpiritId, setRosterFocusSpiritId] = useState<SpiritId | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [showCameraRegister, setShowCameraRegister] = useState(false);
   const [autoSummonAfterOnboarding, setAutoSummonAfterOnboarding] = useState(false);
   const [showEditProfileGate, setShowEditProfileGate] = useState(false);
@@ -227,8 +256,56 @@ function SpiritFighterApp() {
     });
   }, []);
 
+  // Live 1-second tick when any Spirit is recovering from a 3-round defeat
+  const hasActiveCooldown = Boolean(
+    profile.spiritCooldowns &&
+      Object.values(profile.spiritCooldowns).some((until) => (until || 0) > nowMs),
+  );
+  useEffect(() => {
+    if (!hasActiveCooldown) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [hasActiveCooldown]);
+
   const handleSelectSpirit = (id: SpiritId) => {
+    const unlocked = isSpiritUnlocked(profile.unlockedSpirits, id);
+    const cdSec = getSpiritCooldownRemainingSec(profile.spiritCooldowns, id, nowMs);
+    if (!unlocked || cdSec > 0) {
+      setRosterFocusSpiritId(id);
+      setShowRoster(true);
+      return;
+    }
     updateAndSaveProfile((prev) => ({ ...prev, selectedSpiritId: id }));
+  };
+
+  const handleBuySpirit = (id: SpiritId) => {
+    const cost = SPIRIT_UNLOCK_COSTS[id];
+    if (profile.coins < cost) return;
+    soundSynth.playPurchase();
+    updateAndSaveProfile((prev) => {
+      const nextUnlocked = new Set<SpiritId>(prev.unlockedSpirits || []);
+      nextUnlocked.add(id);
+      const nextCounts: Record<SpiritId, number> = {
+        guruh: 0,
+        bayang: 0,
+        bara: 0,
+        benteng: 0,
+        panah: 0,
+        ...(prev.spiritCounts || {}),
+      };
+      nextCounts[id] = (nextCounts[id] || 0) + 1;
+      const unlockedArr = Array.from(nextUnlocked);
+      const currentCd = getSpiritCooldownRemainingSec(prev.spiritCooldowns, prev.selectedSpiritId, Date.now());
+      const shouldSelect = !prev.hasSpirit || currentCd > 0;
+      return {
+        ...prev,
+        coins: prev.coins - cost,
+        unlockedSpirits: unlockedArr,
+        spiritCounts: nextCounts,
+        hasSpirit: unlockedArr.length > 0,
+        selectedSpiritId: shouldSelect ? id : prev.selectedSpiritId,
+      };
+    });
   };
 
   const playerAge = getAgeByYear(profile.birthYear);
@@ -342,6 +419,17 @@ function SpiritFighterApp() {
       setShowCameraRegister(true);
       return;
     }
+    const selUnlocked = isSpiritUnlocked(profile.unlockedSpirits, profile.selectedSpiritId);
+    const selCdSec = getSpiritCooldownRemainingSec(
+      profile.spiritCooldowns,
+      profile.selectedSpiritId,
+      Date.now(),
+    );
+    if (!selUnlocked || selCdSec > 0) {
+      setRosterFocusSpiritId(profile.selectedSpiritId);
+      setShowRoster(true);
+      return;
+    }
     if (connectionMode === 'online') {
       setShowOnlineLobby(true);
     } else {
@@ -370,6 +458,8 @@ function SpiritFighterApp() {
       deaths: number;
       assists: number;
       durationSec: number;
+      defeatedSpiritIds: SpiritId[];
+      lostThreeRoundMatch: boolean;
     }) => {
       const outcome = await recordMatchResult(
         profile,
@@ -380,18 +470,32 @@ function SpiritFighterApp() {
         res.deaths,
         res.assists,
         res.durationSec,
+        {
+          defeatedSpiritIds: res.defeatedSpiritIds,
+          lostThreeRoundMatch: res.lostThreeRoundMatch,
+        },
       );
+      setNowMs(Date.now());
       setProfile(outcome.updatedProfile);
       return {
         coinsEarned: outcome.coinsEarned,
         diamondsEarned: outcome.diamondsEarned,
         starDelta: outcome.starDelta,
+        capturedSpirits: outcome.capturedSpirits,
+        lockedSpiritUntilMs: outcome.lockedSpiritUntilMs,
       };
     },
     [profile, selectedMode],
   );
 
   const selectedSpirit = SPIRITS[profile.selectedSpiritId];
+  const selectedCooldownSec = getSpiritCooldownRemainingSec(
+    profile.spiritCooldowns,
+    profile.selectedSpiritId,
+    nowMs,
+  );
+  const selectedUnlocked = isSpiritUnlocked(profile.unlockedSpirits, profile.selectedSpiritId);
+  const totalOwnedSpirits = getTotalOwnedSpiritCount(profile.spiritCounts);
 
   // Keyboard Enter to start on Title Screen when registered and no modal open
   useEffect(() => {
@@ -443,6 +547,8 @@ function SpiritFighterApp() {
           profile={profile}
           mode={selectedMode}
           connectionMode={connectionMode}
+          botDifficulty={botDifficulty}
+          arenaId={selectedArena}
           t={t}
           onlineWs={onlineSession?.ws}
           onlinePlayerId={onlineSession?.playerId}
@@ -593,25 +699,39 @@ function SpiritFighterApp() {
           <button
             onClick={handleStartAction}
             className={`group relative flex w-full -skew-x-[12deg] items-center justify-between gap-2 border-2 px-4 py-3 sm:px-5 sm:py-3.5 text-left shadow-xl active:scale-[0.99] transition-all cursor-pointer ${
-              profile.hasSpirit
+              profile.hasSpirit && selectedUnlocked && selectedCooldownSec === 0
                 ? 'border-amber-300/85 bg-gradient-to-r from-red-700 via-red-600 to-amber-600 text-white shadow-red-950/90 hover:from-red-600 hover:to-amber-500'
-                : 'border-yellow-300/85 bg-gradient-to-r from-red-900 via-red-700 to-amber-700 text-white shadow-red-950'
+                : 'border-zinc-500/80 bg-gradient-to-r from-zinc-900 via-red-950 to-zinc-900 text-amber-100 shadow-red-950'
             }`}
           >
             <div className="skew-x-[12deg] flex items-center gap-2.5 min-w-0">
-              {profile.hasSpirit ? (
-                <Play className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 fill-current text-amber-200" />
-              ) : (
+              {!profile.hasSpirit ? (
                 <Camera className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 text-amber-200" />
+              ) : selectedCooldownSec > 0 ? (
+                <Clock className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 text-red-300" />
+              ) : !selectedUnlocked ? (
+                <Lock className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 text-amber-300" />
+              ) : (
+                <Play className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 fill-current text-amber-200" />
               )}
               <div className="min-w-0">
                 <div className="font-display text-sm sm:text-xl font-bold uppercase tracking-wider truncate">
-                  {profile.hasSpirit ? t.startPlay : 'Dapatkan Spirit Dahulu'}
+                  {!profile.hasSpirit
+                    ? 'Dapatkan Spirit Dahulu'
+                    : selectedCooldownSec > 0
+                      ? `Spirit Rehat · ${formatCooldownMmSs(selectedCooldownSec)}`
+                      : !selectedUnlocked
+                        ? 'Tukar / Beli Spirit'
+                        : t.startPlay}
                 </div>
                 <div className="text-[10px] sm:text-xs font-medium text-amber-100/90 truncate">
-                  {profile.hasSpirit
-                    ? `${selectedMode === 'arcade' ? t.modeArcade : selectedMode === 'ranked' ? t.modeRanked : selectedMode === 'training' ? t.modeTraining : t.modeClassic} · ${selectedMode === 'arcade' || connectionMode === 'offline' ? 'CPU' : 'Online'}`
-                    : 'Kamera / Import Gambar untuk mula'}
+                  {!profile.hasSpirit
+                    ? 'Kamera / Selfie untuk buka 1 Spirit pertama'
+                    : selectedCooldownSec > 0
+                      ? 'Kalah 3 ronde — pilih Spirit lain atau tunggu'
+                      : !selectedUnlocked
+                        ? 'Buka Spirit di Koleksi / Kedai'
+                        : `${selectedMode === 'arcade' ? t.modeArcade : selectedMode === 'ranked' ? t.modeRanked : selectedMode === 'training' ? t.modeTraining : t.modeClassic} · Koleksi ${totalOwnedSpirits} Spirit`}
                 </div>
               </div>
             </div>
@@ -685,6 +805,63 @@ function SpiritFighterApp() {
               <span className="skew-x-[10deg] truncate">{t.playOnline}</span>
             </button>
           </div>
+
+          {/* AI 1v1 Bot Difficulty Selector (Senang, Normal, Ganas, Sukar) & Arena Stage Picker */}
+          {connectionMode === 'offline' && (
+            <div className="space-y-1.5 rounded-lg border border-red-950/90 bg-[#0b0609]/92 p-2">
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                  Kesukaran Bot (AI 1v1)
+                </span>
+                <span className={`truncate text-[10px] font-bold ${BOT_DIFFICULTY_MAP[botDifficulty].textClass}`}>
+                  {BOT_DIFFICULTY_MAP[botDifficulty].shortDesc}
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {BOT_DIFFICULTIES.map((diff) => {
+                  const active = botDifficulty === diff.id;
+                  return (
+                    <button
+                      key={diff.id}
+                      type="button"
+                      onClick={() => {
+                        setBotDifficulty(diff.id);
+                        saveBotDifficulty(diff.id);
+                      }}
+                      title={diff.shortDesc}
+                      className={`-skew-x-[8deg] border py-1 text-[10px] sm:text-[11px] font-bold transition-all cursor-pointer ${
+                        active
+                          ? diff.activeClass
+                          : 'border-zinc-800 bg-black/70 text-zinc-400 hover:border-red-800 hover:text-zinc-200'
+                      }`}
+                    >
+                      <span className="skew-x-[8deg] inline-block">{diff.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowArenaSelect(true)}
+                className="flex w-full items-center justify-between gap-2 border border-red-900/80 bg-black/70 px-2.5 py-1.5 text-left hover:border-amber-400/80 transition-colors cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <div className="text-[9px] font-bold uppercase tracking-wider text-zinc-400">
+                    Latar Belakang Gelanggang Arena
+                  </div>
+                  <div className="truncate font-display text-xs font-bold text-white">
+                    {ARENA_STAGE_MAP[selectedArena].name}
+                  </div>
+                </div>
+                <span
+                  className={`shrink-0 rounded border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider ${ARENA_STAGE_MAP[selectedArena].badgeClass}`}
+                >
+                  Tukar
+                </span>
+              </button>
+            </div>
+          )}
 
           {/* Secondary Tekken 8 Utility Stack */}
           <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
@@ -780,6 +957,7 @@ function SpiritFighterApp() {
                     !showEditProfileGate &&
                     !showLeaderboard &&
                     !showOnlineLobby &&
+                    !showArenaSelect &&
                     !faceRevealEvent ? (
                       <SkinSkillSimulator3D
                         spiritId={selectedSpirit.id}
@@ -807,8 +985,12 @@ function SpiritFighterApp() {
                         <span className="text-red-700">·</span>
                         <span>{selectedSpirit.element}</span>
                         <span className="text-red-700">·</span>
-                        <span className="font-mono-num text-red-400">
-                          Lv.{profile.spiritLevels[selectedSpirit.id] || 1}
+                        <span
+                          className={`rounded border px-1.5 py-0.5 font-display text-[10px] font-bold tracking-wider ${
+                            getSpiritGradeInfo(profile.spiritLevels[selectedSpirit.id] || 1).badgeStyleClass
+                          }`}
+                        >
+                          {getSpiritGradeInfo(profile.spiritLevels[selectedSpirit.id] || 1).grade}
                         </span>
                       </div>
                       <h2 className="font-display text-xl sm:text-2xl font-bold uppercase tracking-wide text-white truncate drop-shadow-[0_2px_10px_rgba(220,38,38,0.65)]">
@@ -908,28 +1090,63 @@ function SpiritFighterApp() {
               )}
             </div>
 
-            {/* Bottom 5-Fighter Quick Select Strip */}
+            {/* Bottom 5-Fighter Quick Select Strip (Locked / Cooldown / Owned ×N) */}
             <div className="grid grid-cols-5 gap-1.5 border-t border-red-950/80 bg-[#070405]/95 p-2 sm:gap-2 sm:p-2.5">
-              {SPIRIT_LIST.map((sp) => (
-                <button
-                  key={sp.id}
-                  onClick={() => handleSelectSpirit(sp.id)}
-                  title={`${sp.name} (Lv.${profile.spiritLevels[sp.id] || 1})`}
-                  className={`relative overflow-hidden rounded-lg border transition-all cursor-pointer ${
-                    sp.id === profile.selectedSpiritId
-                      ? 'border-amber-400 scale-[1.04] shadow-[0_0_12px_rgba(245,158,11,0.5)]'
-                      : 'border-zinc-800 opacity-65 hover:opacity-100 hover:border-red-700'
-                  }`}
-                >
-                  <SpiritFacePortrait
-                    spiritId={sp.id}
-                    level={profile.spiritLevels[sp.id] || 1}
-                    showBadge
-                    compact
-                    className="aspect-square w-full"
-                  />
-                </button>
-              ))}
+              {SPIRIT_LIST.map((sp) => {
+                const spUnlocked = isSpiritUnlocked(profile.unlockedSpirits, sp.id);
+                const spCount = profile.spiritCounts?.[sp.id] || 0;
+                const spCdSec = getSpiritCooldownRemainingSec(profile.spiritCooldowns, sp.id, nowMs);
+                const isSelected = sp.id === profile.selectedSpiritId && spUnlocked;
+                return (
+                  <button
+                    key={sp.id}
+                    onClick={() => handleSelectSpirit(sp.id)}
+                    title={
+                      !spUnlocked
+                        ? `${sp.name} (Terkunci · ${SPIRIT_UNLOCK_COSTS[sp.id]} Coins)`
+                        : spCdSec > 0
+                          ? `${sp.name} (Rehat ${formatCooldownMmSs(spCdSec)})`
+                          : `${sp.name} (×${spCount} · Gred ${getSpiritGradeInfo(profile.spiritLevels[sp.id] || 1).grade})`
+                    }
+                    className={`relative overflow-hidden rounded-lg border transition-all cursor-pointer ${
+                      isSelected && spCdSec === 0
+                        ? 'border-amber-400 scale-[1.04] shadow-[0_0_12px_rgba(245,158,11,0.5)]'
+                        : !spUnlocked || spCdSec > 0
+                          ? 'border-zinc-800/90 opacity-75 hover:border-amber-500/70'
+                          : 'border-zinc-800 opacity-80 hover:opacity-100 hover:border-red-700'
+                    }`}
+                  >
+                    <SpiritFacePortrait
+                      spiritId={sp.id}
+                      level={profile.spiritLevels[sp.id] || 1}
+                      showBadge
+                      compact
+                      className={`aspect-square w-full ${!spUnlocked || spCdSec > 0 ? 'grayscale opacity-45' : ''}`}
+                    />
+                    {!spUnlocked ? (
+                      <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-black/58">
+                        <Lock className="h-4 w-4 text-amber-300" />
+                        <span className="mt-0.5 font-mono-num text-[8px] sm:text-[9px] font-bold text-amber-200">
+                          {SPIRIT_UNLOCK_COSTS[sp.id]}
+                        </span>
+                      </div>
+                    ) : spCdSec > 0 ? (
+                      <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-black/72 font-mono-num">
+                        <Clock className="h-3.5 w-3.5 text-red-400" />
+                        <span className="mt-0.5 text-[9px] sm:text-[10px] font-bold text-red-200">
+                          {formatCooldownMmSs(spCdSec)}
+                        </span>
+                      </div>
+                    ) : (
+                      spCount > 0 && (
+                        <div className="pointer-events-none absolute right-0.5 top-0.5 bg-black/85 px-1 font-mono-num text-[8px] sm:text-[9px] font-bold text-amber-300 border border-amber-500/40 rounded">
+                          ×{spCount}
+                        </div>
+                      )
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -965,22 +1182,39 @@ function SpiritFighterApp() {
               playerAge === 18 && !profile.age18FreeUpgradeClaimed && prevLevel < 10;
             const nextLevel = grantsFreeAge18 ? prevLevel + 1 : prevLevel;
 
-            updateAndSaveProfile((prev) => ({
-              ...prev,
-              displayName: prev.isRegistered ? prev.displayName : displayName,
-              friendId: prev.isRegistered ? prev.friendId : friendId,
-              selectedSpiritId: spiritId,
-              hasSpirit: true,
-              age18FreeUpgradeClaimed: grantsFreeAge18
-                ? true
-                : Boolean(prev.age18FreeUpgradeClaimed),
-              spiritLevels: grantsFreeAge18
-                ? {
-                    ...prev.spiritLevels,
-                    [spiritId]: Math.min(10, (prev.spiritLevels[spiritId] || 1) + 1),
-                  }
-                : prev.spiritLevels,
-            }));
+            updateAndSaveProfile((prev) => {
+              const prevUnlocked = new Set<SpiritId>(prev.unlockedSpirits || []);
+              const isFirstSummon = prevUnlocked.size === 0;
+              // Initially all Spirits are locked; only the FIRST Spirit from photo/selfie unlocks!
+              prevUnlocked.add(spiritId);
+              const nextCounts: Record<SpiritId, number> = {
+                guruh: 0,
+                bayang: 0,
+                bara: 0,
+                benteng: 0,
+                panah: 0,
+                ...(isFirstSummon ? {} : prev.spiritCounts || {}),
+              };
+              nextCounts[spiritId] = (nextCounts[spiritId] || 0) + 1;
+              return {
+                ...prev,
+                displayName: prev.isRegistered ? prev.displayName : displayName,
+                friendId: prev.isRegistered ? prev.friendId : friendId,
+                selectedSpiritId: spiritId,
+                unlockedSpirits: Array.from(prevUnlocked),
+                spiritCounts: nextCounts,
+                hasSpirit: true,
+                age18FreeUpgradeClaimed: grantsFreeAge18
+                  ? true
+                  : Boolean(prev.age18FreeUpgradeClaimed),
+                spiritLevels: grantsFreeAge18
+                  ? {
+                      ...prev.spiritLevels,
+                      [spiritId]: Math.min(10, (prev.spiritLevels[spiritId] || 1) + 1),
+                    }
+                  : prev.spiritLevels,
+              };
+            });
             setAutoSummonAfterOnboarding(false);
             setShowCameraRegister(false);
 
@@ -1018,8 +1252,14 @@ function SpiritFighterApp() {
         <RosterUpgradeModal
           profile={profile}
           t={t}
-          onClose={() => setShowRoster(false)}
+          nowMs={nowMs}
+          initialFocusSpiritId={rosterFocusSpiritId}
+          onClose={() => {
+            setRosterFocusSpiritId(null);
+            setShowRoster(false);
+          }}
           onSelectSpirit={handleSelectSpirit}
+          onBuySpirit={handleBuySpirit}
           onUpgradeSpirit={handleUpgradeSpirit}
           onBuySkin={handleBuySkin}
           onEquipSkin={handleEquipSkin}
@@ -1108,6 +1348,17 @@ function SpiritFighterApp() {
         <SpiritFaceRevealModal
           event={faceRevealEvent}
           onClose={() => setFaceRevealEvent(null)}
+        />
+      )}
+
+      {showArenaSelect && (
+        <ArenaSelectModal
+          selectedArena={selectedArena}
+          onSelectArena={(arena) => {
+            setSelectedArena(arena);
+            saveArenaStage(arena);
+          }}
+          onClose={() => setShowArenaSelect(false)}
         />
       )}
 

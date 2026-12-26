@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { getSpiritFaceForm } from '../data/spiritFaces.ts';
-import { SPIRITS } from '../data/spirits.ts';
+import { getSpiritGradeInfo, SPIRITS } from '../data/spirits.ts';
 import { SpiritId } from '../types/game.ts';
 
 interface SpiritFacePortraitProps {
@@ -22,6 +22,7 @@ export const SpiritFacePortrait: React.FC<SpiritFacePortraitProps> = ({
 }) => {
   const spirit = SPIRITS[spiritId];
   const form = getSpiritFaceForm(spiritId, level);
+  const gradeInfo = getSpiritGradeInfo(level);
   // 0 = evolved portraitUrl, 1 = original base portraitUrl, 2 = initials fallback
   const [fallbackStage, setFallbackStage] = useState<0 | 1 | 2>(0);
 
@@ -35,9 +36,10 @@ export const SpiritFacePortrait: React.FC<SpiritFacePortraitProps> = ({
     <div
       className={`relative overflow-hidden bg-black select-none ${className}`}
       style={{
-        boxShadow:
-          form.level >= 2
-            ? `inset 0 0 0 ${form.level >= 10 ? 2 : 1}px ${form.frameBorderHex}, inset 0 0 18px ${form.glowHex}`
+        boxShadow: gradeInfo.isSSS
+          ? `inset 0 0 0 2px #fde047, inset 0 0 20px rgba(244, 63, 94, 0.55)`
+          : form.level >= 2
+            ? `inset 0 0 0 1px ${gradeInfo.borderHex}, inset 0 0 18px ${form.glowHex}`
             : undefined,
       }}
     >
@@ -69,41 +71,42 @@ export const SpiritFacePortrait: React.FC<SpiritFacePortraitProps> = ({
         />
       )}
 
-      {/* Delicate corner crest frame accents on Supreme tier (Lv.7-10) outside the portrait center */}
+      {/* Delicate corner crest frame accents on S / SSS tier (Lv.7-10) outside the portrait center */}
       {form.level >= 7 && (
         <div className="pointer-events-none absolute inset-0">
           <span
             className="absolute left-0 top-0 h-2.5 w-2.5 border-l-2 border-t-2"
-            style={{ borderColor: form.accentHex }}
+            style={{ borderColor: gradeInfo.isSSS ? '#fde047' : form.accentHex }}
           />
           <span
             className="absolute right-0 top-0 h-2.5 w-2.5 border-r-2 border-t-2"
-            style={{ borderColor: form.accentHex }}
+            style={{ borderColor: gradeInfo.isSSS ? '#fde047' : form.accentHex }}
           />
           <span
             className="absolute bottom-0 left-0 h-2.5 w-2.5 border-b-2 border-l-2"
-            style={{ borderColor: form.accentHex }}
+            style={{ borderColor: gradeInfo.isSSS ? '#fde047' : form.accentHex }}
           />
           <span
             className="absolute bottom-0 right-0 h-2.5 w-2.5 border-b-2 border-r-2"
-            style={{ borderColor: form.accentHex }}
+            style={{ borderColor: gradeInfo.isSSS ? '#fde047' : form.accentHex }}
           />
         </div>
       )}
 
-      {/* Clean corner form tier indicator */}
+      {/* Clean corner Spirit grade tier indicator (C, B, A, S, SSS) */}
       {showBadge && (
         <div
-          className={`pointer-events-none absolute right-1 top-1 rounded border px-1.5 py-0.5 font-mono-num font-bold leading-none ${
-            compact ? 'text-[9px]' : 'text-[10px]'
-          }`}
-          style={{
-            backgroundColor: 'rgba(5,5,7,0.88)',
-            borderColor: form.frameBorderHex,
-            color: form.level >= 7 ? '#fde047' : '#f4f4f5',
-          }}
+          className={`pointer-events-none absolute right-1 top-1 rounded border font-display font-bold leading-none tracking-wider ${
+            compact
+              ? gradeInfo.isSSS
+                ? 'px-1 py-0.5 text-[8px]'
+                : 'px-1 py-0.5 text-[9px]'
+              : gradeInfo.isSSS
+                ? 'px-1.5 py-0.5 text-[10px]'
+                : 'px-1.5 py-0.5 text-[10px]'
+          } ${gradeInfo.badgeStyleClass}`}
         >
-          W{form.level}
+          {gradeInfo.grade}
         </div>
       )}
     </div>

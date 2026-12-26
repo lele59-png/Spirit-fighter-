@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { getAgeByYear, getSpiritFaceForm } from '../data/spiritFaces.ts';
-import { SPIRIT_LIST, SPIRITS } from '../data/spirits.ts';
+import { getSpiritGradeInfo, SPIRIT_LIST, SPIRITS } from '../data/spirits.ts';
 import { PlayerProgression, SpiritId } from '../types/game.ts';
 import { SpiritFacePortrait } from './SpiritFacePortrait.tsx';
 
@@ -45,6 +45,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const age = getAgeByYear(profile.birthYear);
   const spirit = SPIRITS[inspectSpiritId];
   const currentLevel = Math.max(1, Math.min(10, profile.spiritLevels[inspectSpiritId] || 1));
+  const originGrade = getSpiritGradeInfo(1);
+  const currentGrade = getSpiritGradeInfo(currentLevel);
   const originFace = getSpiritFaceForm(inspectSpiritId, 1);
   const latestFace = getSpiritFaceForm(inspectSpiritId, currentLevel);
   const unlockedLevels = Array.from({ length: currentLevel }, (_, i) => i + 1);
@@ -183,7 +185,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 <span>Nama &amp; Gambar Spirit (Asal hingga Terbaru)</span>
               </div>
               <span className="text-[11px] font-semibold text-zinc-400">
-                {spirit.name} · Lv.{currentLevel}/10
+                {spirit.name} ·{' '}
+                <span className={`font-bold ${currentGrade.textClass}`}>{currentGrade.grade}</span>{' '}
+                <span className="font-mono-num">({currentLevel}/10)</span>
               </span>
             </div>
 
@@ -216,8 +220,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       <div className="truncate text-xs font-bold text-white">
                         {sp.name}
                       </div>
-                      <div className="truncate text-[10px] text-red-300">
-                        {isMain ? 'Aktif · ' : ''}Lv.{lv}
+                      <div className="truncate text-[10px] text-zinc-300">
+                        {isMain ? 'Aktif · ' : ''}
+                        <span className={`font-bold ${getSpiritGradeInfo(lv).textClass}`}>
+                          {getSpiritGradeInfo(lv).grade}
+                        </span>
                       </div>
                     </div>
                   </button>
@@ -240,7 +247,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 </div>
                 <div>
                   <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                    Spirit Asal (Lv.1)
+                    Spirit Asal ({originGrade.grade} · Lv.1)
                   </div>
                   <div className="font-display text-base font-bold text-white">
                     {spirit.name}
@@ -271,8 +278,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   />
                 </div>
                 <div>
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-yellow-300">
-                    Spirit Terbaru (Lv.{currentLevel})
+                  <div className={`text-[10px] font-bold uppercase tracking-wider ${currentGrade.textClass}`}>
+                    Spirit Terbaru ({currentGrade.grade} · Lv.{currentLevel})
                   </div>
                   <div className="font-display text-base font-bold text-white">
                     {spirit.name}
@@ -313,7 +320,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         <span className={isLatest ? 'text-yellow-300' : 'text-red-400'}>
                           {lv === 1 ? 'ASAL' : isLatest ? 'TERBARU' : `Lv.${lv}`}
                         </span>
-                        <span className="font-mono-num text-zinc-500">Lv.{lv}</span>
+                        <span className={`font-display ${getSpiritGradeInfo(lv).textClass}`}>
+                          {getSpiritGradeInfo(lv).grade}
+                        </span>
                       </div>
                       <div className="mt-0.5 truncate text-[11px] font-bold text-white">
                         {face.faceName}
@@ -343,7 +352,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       </div>
                     </div>
                     <div className="p-2">
-                      <div className="text-[10px] font-bold text-zinc-500">Terkunci · Lv.{lv}</div>
+                      <div className="text-[10px] font-bold text-zinc-500">
+                        Terkunci · {getSpiritGradeInfo(lv).grade} (Lv.{lv})
+                      </div>
                       <div className="mt-0.5 truncate text-[11px] font-semibold text-zinc-400">
                         {face.faceName}
                       </div>

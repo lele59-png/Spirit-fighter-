@@ -6,7 +6,8 @@ export type HudControlId =
   | 'dodge'
   | 'skill1'
   | 'skill2'
-  | 'rage';
+  | 'rage'
+  | 'teamCombo';
 
 export interface HudControlPos {
   xPct: number;
@@ -25,19 +26,21 @@ export const HUD_CONTROL_LABELS: Record<HudControlId, string> = {
   skill1: 'Roh 1 (S1)',
   skill2: 'Roh 2 (S2)',
   rage: 'Rage Art',
+  teamCombo: 'Kombo 5v5 (5×Roh)',
 };
 
-export const HUD_STORAGE_KEY = 'spirit_fighter_tekken_hud_v3';
+export const HUD_STORAGE_KEY = 'spirit_fighter_tekken_hud_v4';
 
 export const DEFAULT_HUD_LAYOUT: HudLayout = {
   joystick: { xPct: 14, yPct: 75, scale: 1 },
-  dodge: { xPct: 60, yPct: 86, scale: 1 },
-  block: { xPct: 70, yPct: 84, scale: 1 },
-  punch: { xPct: 81, yPct: 82, scale: 1 },
-  kick: { xPct: 92, yPct: 78, scale: 1 },
-  skill1: { xPct: 73, yPct: 65, scale: 1 },
-  skill2: { xPct: 83, yPct: 61, scale: 1 },
-  rage: { xPct: 92, yPct: 54, scale: 1 },
+  dodge: { xPct: 58, yPct: 86, scale: 1 },
+  block: { xPct: 68, yPct: 84, scale: 1 },
+  punch: { xPct: 80, yPct: 82, scale: 1 },
+  kick: { xPct: 91, yPct: 78, scale: 1 },
+  skill1: { xPct: 72, yPct: 64, scale: 1 },
+  skill2: { xPct: 82, yPct: 60, scale: 1 },
+  rage: { xPct: 92, yPct: 53, scale: 1 },
+  teamCombo: { xPct: 60, yPct: 68, scale: 1 },
 };
 
 export function clampHudPos(pos: HudControlPos): HudControlPos {
@@ -58,6 +61,7 @@ export function cloneHudLayout(layout: HudLayout): HudLayout {
     skill1: { ...layout.skill1 },
     skill2: { ...layout.skill2 },
     rage: { ...layout.rage },
+    teamCombo: { ...layout.teamCombo },
   };
 }
 

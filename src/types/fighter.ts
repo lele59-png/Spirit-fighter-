@@ -5,7 +5,9 @@ export type FighterAction =
   | 'walk_fwd'
   | 'walk_back'
   | 'crouch'
+  | 'crouch_slide'
   | 'jump'
+  | 'wall_jump'
   | 'dash_fwd'
   | 'dash_back'
   | 'block'
@@ -24,6 +26,7 @@ export type FighterAction =
   | 'special1'
   | 'special2'
   | 'rage_art'
+  | 'team_combo'
   | 'hitstun'
   | 'hitstun_crouch'
   | 'launched'
@@ -44,6 +47,7 @@ export interface FighterInput {
   special1?: boolean;
   special2?: boolean;
   rageArt?: boolean;
+  teamCombo?: boolean;
   dash?: 'fwd' | 'back' | 'auto' | null;
 }
 
@@ -68,6 +72,7 @@ export interface FighterSimEntity {
   maxHp: number;
   whiteHp: number; // Lagging white/red drain bar (Tekken 8 style)
   heat: number; // 0..100 Rage / Heat gauge
+  teamGauge: number; // 0..100 5v5 Team Combo Squad Gauge
   roundsWon: number;
   atkScale: number;
   speedScale: number;
@@ -83,7 +88,8 @@ export interface FighterSimEntity {
   parryWindow: number;
   airJumpsLeft: number;
   airDashUsed: boolean;
-  comboBuffer: 'punch' | 'kick' | 'special1' | 'special2' | 'dash' | null;
+  justLanded: number; // Seconds remaining of landing compression rebound
+  comboBuffer: 'punch' | 'kick' | 'special1' | 'special2' | 'dash' | 'team_combo' | null;
   comboBufferTimer: number;
   comboHits: number;
   comboDamage: number;
@@ -102,6 +108,30 @@ export interface FighterSimEntity {
   specialCharges: number;
   maxSpecialCharges: number;
   pendingSpecial: 'special1' | 'special2' | null;
+}
+
+export interface AlliedSpiritFormationUnit {
+  spiritId: SpiritId;
+  x: number;
+  y: number;
+  z: number;
+  facing: 1 | -1;
+  phaseOffset: number;
+  slot: 1 | 2 | 3;
+  striking: boolean;
+}
+
+export interface MangaCinematicFx {
+  id: number;
+  kind: 'special' | 'rage' | 'team_combo';
+  sfxText: string; // e.g. ゴゴゴゴ · オラオラ!
+  subText: string;
+  fighterName: string;
+  spiritId: SpiritId;
+  side: 'p1' | 'p2';
+  allies?: SpiritId[];
+  age: number;
+  duration: number;
 }
 
 export type FightPhase =
@@ -123,6 +153,7 @@ export type FightCalloutKind =
   | 'perfect'
   | 'rage_art'
   | 'special_ready'
+  | 'team_combo'
   | 'next_challenger'
   | 'time_over';
 
@@ -141,7 +172,7 @@ export interface FightImpactEvent {
   x: number;
   y: number;
   color: string;
-  kind: 'light' | 'heavy' | 'block' | 'parry' | 'launcher' | 'wall' | 'rage' | 'spirit' | 'dash';
+  kind: 'light' | 'heavy' | 'block' | 'parry' | 'launcher' | 'wall' | 'rage' | 'spirit' | 'dash' | 'stand_rush';
   dir: 1 | -1;
   spiritId: SpiritId;
   age: number;
@@ -169,6 +200,7 @@ export interface FightSnapshot {
   maxRoundsToWin: number;
   stageNumber: number;
   opponentsDefeated: number;
+  defeatedSpiritIds: SpiritId[];
   enemyPowerScale: number;
   nextChallengerBanner: {
     stageNumber: number;
@@ -190,6 +222,8 @@ export interface FightSnapshot {
     moveName: string;
     shout: string;
   } | null;
+  mangaFx: MangaCinematicFx | null;
+  alliedStands: AlliedSpiritFormationUnit[];
   slowMoScale: number;
   winner: 'p1' | 'p2' | null;
   p1: FighterSimEntity;

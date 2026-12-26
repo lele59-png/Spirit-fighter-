@@ -1,7 +1,7 @@
 import React, { useEffect } from 'react';
 import { ArrowRight, Gift, Sparkles, X } from 'lucide-react';
 import { getSpiritFaceForm } from '../data/spiritFaces.ts';
-import { SPIRITS } from '../data/spirits.ts';
+import { getSpiritGradeInfo, SPIRITS } from '../data/spirits.ts';
 import { SpiritId } from '../types/game.ts';
 import { SpiritFacePortrait } from './SpiritFacePortrait.tsx';
 
@@ -24,12 +24,13 @@ export const SpiritFaceRevealModal: React.FC<SpiritFaceRevealModalProps> = ({
   const spirit = SPIRITS[event.spiritId];
   const oldForm = getSpiritFaceForm(event.spiritId, event.oldLevel);
   const newForm = getSpiritFaceForm(event.spiritId, event.newLevel);
+  const oldGrade = getSpiritGradeInfo(event.oldLevel);
+  const newGrade = getSpiritGradeInfo(event.newLevel);
+  const promotedGrade = oldGrade.grade !== newGrade.grade;
 
-  const oldMult = 1 + ((event.oldLevel - 1) * 5.5) / 100;
-  const newMult = 1 + ((event.newLevel - 1) * 5.5) / 100;
-  const hpGain = Math.round(spirit.baseStats.hp * (newMult - oldMult));
-  const atkGain = Math.round(spirit.baseStats.atk * (newMult - oldMult));
-  const defGain = Math.max(1, Math.round(spirit.baseStats.def * (newMult - oldMult)));
+  const hpGain = Math.round(spirit.baseStats.hp * (newGrade.statMultiplier - oldGrade.statMultiplier));
+  const atkGain = Math.round(spirit.baseStats.atk * (newGrade.statMultiplier - oldGrade.statMultiplier));
+  const defGain = Math.max(1, Math.round(spirit.baseStats.def * (newGrade.statMultiplier - oldGrade.statMultiplier)));
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -69,12 +70,16 @@ export const SpiritFaceRevealModal: React.FC<SpiritFaceRevealModalProps> = ({
             )}
             <div>
               <div className="text-[10px] font-bold uppercase tracking-widest text-yellow-300">
-                {event.isFreeAge18
-                  ? 'BONUS UMUR 18 TAHUN · NAIK TARAF PERCUMA!'
-                  : 'MUKA BARU TERBUKA!'}
+                {newGrade.isSSS
+                  ? 'TAHAP TERTINGGI TERCAPAI · TRIPLE SSS (PALING LANGKA & TERKUAT)!'
+                  : event.isFreeAge18
+                    ? 'BONUS UMUR 18 TAHUN · NAIK TARAF PERCUMA!'
+                    : promotedGrade
+                      ? `NAIK GRED! ${oldGrade.grade} → ${newGrade.grade}`
+                      : 'MUKA BARU TERBUKA!'}
               </div>
               <h3 className="font-display text-lg sm:text-xl font-bold text-white">
-                {spirit.name} — Evolusi Wajah Lv.{event.newLevel}
+                {spirit.name} — Gred {newGrade.grade} · Lv.{event.newLevel}
               </h3>
             </div>
           </div>
@@ -95,7 +100,7 @@ export const SpiritFaceRevealModal: React.FC<SpiritFaceRevealModalProps> = ({
               </div>
               <div>
                 <div className="font-mono-num text-[11px] font-bold text-zinc-400">
-                  Lv.{event.oldLevel} (Lama)
+                  {oldGrade.grade} · Lv.{event.oldLevel} (Lama)
                 </div>
                 <div className="text-xs font-semibold text-zinc-300">{oldForm.faceName}</div>
               </div>
@@ -123,8 +128,8 @@ export const SpiritFaceRevealModal: React.FC<SpiritFaceRevealModalProps> = ({
                 />
               </div>
               <div>
-                <div className="font-mono-num text-xs font-bold text-yellow-300">
-                  Lv.{event.newLevel} (Muka Baru!)
+                <div className={`font-display text-sm font-bold tracking-wider ${newGrade.textClass}`}>
+                  {newGrade.grade} · Lv.{event.newLevel} ({newGrade.rarityLabel})
                 </div>
                 <div className="font-display text-base font-bold text-white">
                   {newForm.faceName}

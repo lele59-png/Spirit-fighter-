@@ -535,9 +535,9 @@ export const CameraRegisterModal: React.FC<CameraRegisterModalProps> = ({
                       : 'Import potret pilihan untuk membangkitkan Roh Penjaga'}
                   </h3>
                   <p className="mt-1.5 text-xs leading-relaxed text-zinc-300">
-                    Selepas gambar ditangkap atau diimport, animasi ritual seruan akan memilih satu
-                    Roh Penjaga secara rawak dan menceritakan semua kisah, statistik kuasa, 3 skill
-                    asas, skill terbaru (Requiem), serta koleksi skinnya babak demi babak.
+                    Pada mulanya semua Spirit terkunci. Gambar atau selfie ini akan membuka Spirit
+                    pertama anda secara eksklusif; Spirit lain boleh didapatkan melalui pembelian
+                    Coins atau kemenangan menewaskan lawan!
                   </p>
                 </div>
 

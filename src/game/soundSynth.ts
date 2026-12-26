@@ -3,14 +3,37 @@ import { SkillKind, SpiritId } from '../types/game.ts';
 class SoundSynth {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private bgmGain: GainNode | null = null;
   private echoSend: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private saturationCurve: Float32Array<ArrayBuffer> | null = null;
   private lastPlayed = new Map<string, number>();
-  public muted = false;
+  private _muted = false;
+  private bgmRunning = false;
+  private bgmPaused = false;
+  private bgmTimerId = 0;
+  private bgmStep = 0;
+  private bgmNextNoteTime = 0;
+  private bgmDuckUntil = 0;
+
+  public get muted(): boolean {
+    return this._muted;
+  }
+
+  public set muted(val: boolean) {
+    this._muted = val;
+    if (this.ctx && this.bgmGain) {
+      const t = this.ctx.currentTime;
+      this.bgmGain.gain.setTargetAtTime(val ? 0.0001 : 0.28, t, 0.04);
+    }
+    if (this.ctx && this.masterGain) {
+      const t = this.ctx.currentTime;
+      this.masterGain.gain.setTargetAtTime(val ? 0.0001 : 0.85, t, 0.03);
+    }
+  }
 
   private ensureContext(): AudioContext | null {
-    if (this.muted || typeof window === 'undefined') return null;
+    if (this._muted || typeof window === 'undefined') return null;
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext ||
@@ -25,9 +48,13 @@ class SoundSynth {
         compressor.release.setValueAtTime(0.16, this.ctx.currentTime);
 
         this.masterGain = this.ctx.createGain();
-        this.masterGain.gain.setValueAtTime(0.82, this.ctx.currentTime);
+        this.masterGain.gain.setValueAtTime(this._muted ? 0.0001 : 0.85, this.ctx.currentTime);
         this.masterGain.connect(compressor);
         compressor.connect(this.ctx.destination);
+
+        this.bgmGain = this.ctx.createGain();
+        this.bgmGain.gain.setValueAtTime(this._muted ? 0.0001 : 0.28, this.ctx.currentTime);
+        this.bgmGain.connect(compressor);
 
         // Dramatic short arena echo bus for Spirit summons & Ultimate impacts
         const delay = this.ctx.createDelay(0.6);
@@ -777,6 +804,381 @@ class SoundSynth {
     this.playTone('sine', 190, 20, 1.05, 0.52, 0, true);
     this.playFilteredNoise('lowpass', 2800, 75, 1.1, 0.44, 0, 0.7, true);
     this.playSpiritHornChord([98, 146.83, 196, 293.66], 1.1, 0.18, 0.08);
+  }
+
+  /** JoJo/Manga special-ready ominous menacing drop + crisp ink flash chime */
+  public playSpecialReadyStinger(spiritId?: SpiritId): void {
+    if (!this.canPlay('special_stinger', 180)) return;
+    if (!this.ensureContext()) return;
+    this.duckBgm(0.55);
+    this.playTone('sawtooth', 110, 42, 0.28, 0.22, 0, true, -10);
+    this.playTone('sine', 987.77, 1480, 0.2, 0.11, 0.02, true);
+    this.playFilteredNoise('bandpass', 1800, 4200, 0.16, 0.16, 0, 3.2, true);
+    this.playSpiritSummonCry(spiritId, 0.85, false);
+  }
+
+  /**
+   * Rapid multi-syllable formant vocal rush generating authentic anime Stand battle cries:
+   * 'ora' -> "O-RA! O-RA! O-RA! ORAAA!!"
+   * 'muda' -> "MU-DA! MU-DA! MU-DA! MUDAAA!!"
+   */
+  public playStandRushShout(
+    chant: 'ora' | 'muda',
+    spiritId?: SpiritId,
+    beats = 6,
+    delay = 0,
+    pitchMul = 1,
+  ): void {
+    const key = `chant_${chant}`;
+    if (!this.canPlay(key, 150)) return;
+    const ctx = this.ensureContext();
+    const out = this.out;
+    if (!ctx || !out) return;
+
+    const basePitch =
+      chant === 'ora'
+        ? spiritId === 'benteng'
+          ? 155
+          : spiritId === 'bayang'
+            ? 245
+            : 205
+        : spiritId === 'benteng'
+          ? 175
+          : 255;
+
+    for (let i = 0; i < beats; i++) {
+      const isLast = i === beats - 1;
+      const stepDur = isLast ? 0.28 : 0.118;
+      const start = ctx.currentTime + delay + i * 0.115;
+      const pMul = pitchMul * (1 + i * 0.045 + (isLast ? 0.12 : 0));
+
+      const bus = ctx.createGain();
+      bus.gain.setValueAtTime(0.0001, start);
+      bus.gain.linearRampToValueAtTime(isLast ? 0.42 : 0.3, start + 0.016);
+      bus.gain.exponentialRampToValueAtTime(0.0001, start + stepDur);
+
+      if (this.saturationCurve) {
+        const shaper = ctx.createWaveShaper();
+        shaper.curve = this.saturationCurve;
+        shaper.oversample = '2x';
+        bus.connect(shaper);
+        shaper.connect(out);
+        if (this.echoSend) shaper.connect(this.echoSend);
+      } else {
+        bus.connect(out);
+        if (this.echoSend) bus.connect(this.echoSend);
+      }
+
+      // Formant 1 & 2 morph smoothly between syllable 1 ("O" / "MU") -> syllable 2 ("RA" / "DA")
+      const f1 = ctx.createBiquadFilter();
+      f1.type = 'bandpass';
+      f1.Q.setValueAtTime(4.8, start);
+      const f2 = ctx.createBiquadFilter();
+      f2.type = 'bandpass';
+      f2.Q.setValueAtTime(6.0, start);
+
+      if (chant === 'ora') {
+        f1.frequency.setValueAtTime(480, start);
+        f1.frequency.exponentialRampToValueAtTime(810, start + stepDur * 0.55);
+        f2.frequency.setValueAtTime(860, start);
+        f2.frequency.exponentialRampToValueAtTime(1380, start + stepDur * 0.55);
+      } else {
+        f1.frequency.setValueAtTime(320, start);
+        f1.frequency.exponentialRampToValueAtTime(790, start + stepDur * 0.52);
+        f2.frequency.setValueAtTime(790, start);
+        f2.frequency.exponentialRampToValueAtTime(1320, start + stepDur * 0.52);
+      }
+
+      const f1Gain = ctx.createGain();
+      f1Gain.gain.setValueAtTime(1.0, start);
+      const f2Gain = ctx.createGain();
+      f2Gain.gain.setValueAtTime(0.75, start);
+      f1.connect(f1Gain);
+      f1Gain.connect(bus);
+      f2.connect(f2Gain);
+      f2Gain.connect(bus);
+
+      [-9, 9].forEach((det) => {
+        const osc = ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.detune.setValueAtTime(det, start);
+        osc.frequency.setValueAtTime(basePitch * pMul * 0.92, start);
+        osc.frequency.exponentialRampToValueAtTime(basePitch * pMul * (isLast ? 1.24 : 1.1), start + stepDur * 0.45);
+        osc.frequency.exponentialRampToValueAtTime(basePitch * pMul * 0.85, start + stepDur);
+        const og = ctx.createGain();
+        og.gain.setValueAtTime(0.55, start);
+        osc.connect(og);
+        og.connect(f1);
+        og.connect(f2);
+        osc.start(start);
+        osc.stop(start + stepDur + 0.03);
+      });
+
+      // Consonant snap burst ('R' roll / 'D' plosive) mid-syllable
+      if (this.noiseBuffer) {
+        const n = ctx.createBufferSource();
+        n.buffer = this.noiseBuffer;
+        const nBp = ctx.createBiquadFilter();
+        nBp.type = 'bandpass';
+        nBp.frequency.setValueAtTime(chant === 'ora' ? 2100 : 2800, start + stepDur * 0.35);
+        nBp.Q.setValueAtTime(2.5, start);
+        const ng = ctx.createGain();
+        ng.gain.setValueAtTime(0.24, start);
+        n.connect(nBp);
+        nBp.connect(ng);
+        ng.connect(bus);
+        n.start(start);
+        n.stop(start + stepDur + 0.02);
+      }
+
+      // Accompanying punch thump on every shout beat
+      this.playTone('triangle', 220 + i * 18, 52, 0.08, 0.22, delay + i * 0.115, false);
+    }
+  }
+
+  /** Synchronized 5-Spirit 5v5 Team Combo ("ORA ORA vs MUDA MUDA · Serangan Koordinasi 5 Roh") */
+  public playTeamComboAssault(leadSpiritId?: SpiritId): void {
+    if (!this.canPlay('team_combo', 350)) return;
+    if (!this.ensureContext()) return;
+    this.duckBgm(1.55);
+
+    // 1. JoJo time-stop bass drop & sharp metallic ring
+    this.playTone('sine', 340, 28, 0.34, 0.48, 0, true);
+    this.playFilteredNoise('bandpass', 3600, 240, 0.26, 0.28, 0, 2.8, true);
+    this.playTone('triangle', 1567.98, 2093, 0.22, 0.12, 0.02, true);
+
+    // 2. Heroic "ORA ORA ORA!" leading Stand Rush + Counter "MUDA MUDA MUDA!" clash in 5v5!
+    this.playStandRushShout('ora', leadSpiritId || 'guruh', 6, 0.06, 1.0);
+    this.playStandRushShout('muda', 'bara', 5, 0.46, 1.08);
+
+    // 3. Five ascending synced Stand Rush stabs matching the 5 Spirits striking in rhythm
+    const rushNotes = [261.63, 329.63, 392.0, 493.88, 659.25];
+    rushNotes.forEach((f, idx) => {
+      const d = 0.26 + idx * 0.19;
+      this.playTone('triangle', f, f * 1.03, 0.16, 0.14, d, true);
+      this.playTone('sine', 165 + idx * 14, 42, 0.11, 0.26, d, false);
+      this.playFilteredNoise('bandpass', 2400 + idx * 250, 520, 0.09, 0.22, d, 1.8, true);
+    });
+
+    // 4. Grand combined 5-Spirit brass fanfare at finisher impact
+    this.playSpiritHornChord([130.81, 196.0, 261.63, 329.63, 523.25], 0.95, 0.19, 1.12);
+  }
+
+  public duckBgm(durationSec = 0.9): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.bgmGain || this._muted) return;
+    this.bgmDuckUntil = Math.max(this.bgmDuckUntil, ctx.currentTime + durationSec);
+    this.bgmGain.gain.setTargetAtTime(0.09, ctx.currentTime, 0.04);
+  }
+
+  public setBgmPaused(paused: boolean): void {
+    this.bgmPaused = paused;
+    if (this.ctx && this.bgmGain && !this._muted) {
+      this.bgmGain.gain.setTargetAtTime(paused ? 0.0001 : 0.28, this.ctx.currentTime, 0.06);
+    }
+  }
+
+  /**
+   * Epic Procedural JoJo's Bizarre Adventure Style Battle BGM (~142 BPM D-Minor Jazz-Rock / Brass):
+   * Driving kick/snare/hi-hat beat + syncopated slap bassline + staccato electric piano +
+   * soaring heroic brass lead ostinato. Runs smoothly without external MP3 dependencies.
+   */
+  public startBattleBgm(): void {
+    if (typeof window === 'undefined') return;
+    if (this.bgmRunning) return;
+    this.bgmRunning = true;
+    this.bgmPaused = false;
+    this.bgmStep = 0;
+
+    const ctx = this.ensureContext();
+    if (ctx) {
+      this.bgmNextNoteTime = ctx.currentTime + 0.05;
+    }
+
+    const stepSec = 60 / 142 / 4; // 16th note at 142 BPM (~0.1056s)
+    // 64-step (4 bars) D-minor heroic anime theme
+    // Bass pattern (Hz, 0 = rest)
+    const bassSeq = [
+      73.42, 0, 73.42, 146.83, 0, 73.42, 87.31, 98.0, 110.0, 0, 110.0, 220.0, 0, 98.0, 87.31, 82.41,
+      58.27, 0, 58.27, 116.54, 0, 58.27, 65.41, 73.42, 98.0, 0, 98.0, 196.0, 0, 87.31, 82.41, 73.42,
+      73.42, 0, 73.42, 146.83, 0, 87.31, 98.0, 103.83, 110.0, 0, 110.0, 220.0, 130.81, 0, 110.0, 98.0,
+      58.27, 0, 65.41, 0, 73.42, 0, 87.31, 98.0, 110.0, 110.0, 0, 130.81, 146.83, 0, 110.0, 82.41,
+    ];
+    // Iconic heroic JoJo brass lead melody (Hz, 0 = rest)
+    const leadSeq = [
+      587.33, 0, 0, 659.25, 698.46, 0, 587.33, 0, 523.25, 0, 587.33, 0, 440.0, 0, 0, 0,
+      466.16, 0, 0, 523.25, 587.33, 0, 659.25, 0, 698.46, 0, 659.25, 0, 587.33, 0, 523.25, 0,
+      587.33, 0, 698.46, 0, 783.99, 0, 830.61, 0, 880.0, 0, 0, 783.99, 698.46, 0, 587.33, 0,
+      466.16, 0, 523.25, 0, 587.33, 0, 698.46, 0, 880.0, 0, 783.99, 0, 659.25, 0, 554.37, 0,
+    ];
+    // Syncopated piano/synth chord stabs
+    const chordHits: Record<number, number[]> = {
+      0: [293.66, 349.23, 440.0],
+      6: [293.66, 349.23, 440.0],
+      10: [261.63, 329.63, 440.0],
+      16: [233.08, 293.66, 349.23],
+      22: [233.08, 293.66, 349.23],
+      26: [246.94, 293.66, 392.0],
+      32: [293.66, 349.23, 440.0],
+      38: [293.66, 392.0, 466.16],
+      42: [261.63, 329.63, 440.0],
+      48: [233.08, 293.66, 349.23],
+      54: [261.63, 329.63, 392.0],
+      58: [277.18, 329.63, 440.0],
+    };
+
+    const scheduleStep = (step: number, time: number) => {
+      const c = this.ctx;
+      const bgm = this.bgmGain;
+      if (!c || !bgm) return;
+
+      // Restore BGM volume after ducking expires
+      if (!this._muted && !this.bgmPaused && c.currentTime > this.bgmDuckUntil) {
+        bgm.gain.setTargetAtTime(0.28, time, 0.08);
+      }
+
+      const barStep = step % 16;
+
+      // 1. Kick drum (4-on-the-floor rock-funk drive)
+      if (barStep === 0 || barStep === 3 || barStep === 6 || barStep === 8 || barStep === 11 || barStep === 14) {
+        const ko = c.createOscillator();
+        const kg = c.createGain();
+        ko.type = 'sine';
+        ko.frequency.setValueAtTime(135, time);
+        ko.frequency.exponentialRampToValueAtTime(42, time + 0.09);
+        kg.gain.setValueAtTime(0.45, time);
+        kg.gain.exponentialRampToValueAtTime(0.001, time + 0.11);
+        ko.connect(kg);
+        kg.connect(bgm);
+        ko.start(time);
+        ko.stop(time + 0.12);
+      }
+
+      // 2. Crisp Backbeat Snare (steps 4 & 12 + fill on 15)
+      if ((barStep === 4 || barStep === 12 || (step % 32 === 31)) && this.noiseBuffer) {
+        const ns = c.createBufferSource();
+        ns.buffer = this.noiseBuffer;
+        const bp = c.createBiquadFilter();
+        bp.type = 'highpass';
+        bp.frequency.setValueAtTime(1400, time);
+        const ng = c.createGain();
+        ng.gain.setValueAtTime(barStep === 15 ? 0.16 : 0.28, time);
+        ng.gain.exponentialRampToValueAtTime(0.001, time + 0.12);
+        ns.connect(bp);
+        bp.connect(ng);
+        ng.connect(bgm);
+        ns.start(time);
+        ns.stop(time + 0.13);
+      }
+
+      // 3. Driving 16th-note Hi-Hats
+      if (step % 2 === 1 && this.noiseBuffer) {
+        const hs = c.createBufferSource();
+        hs.buffer = this.noiseBuffer;
+        const hp = c.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.setValueAtTime(6800, time);
+        const hg = c.createGain();
+        hg.gain.setValueAtTime(0.075, time);
+        hg.gain.exponentialRampToValueAtTime(0.001, time + 0.04);
+        hs.connect(hp);
+        hp.connect(hg);
+        hg.connect(bgm);
+        hs.start(time);
+        hs.stop(time + 0.05);
+      }
+
+      // 4. Funk-Rock Slap Bass
+      const bf = bassSeq[step % bassSeq.length];
+      if (bf > 0) {
+        const bo = c.createOscillator();
+        bo.type = 'sawtooth';
+        bo.frequency.setValueAtTime(bf, time);
+        const lp = c.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(920, time);
+        lp.frequency.exponentialRampToValueAtTime(240, time + 0.14);
+        const bg = c.createGain();
+        bg.gain.setValueAtTime(0.26, time);
+        bg.gain.exponentialRampToValueAtTime(0.001, time + 0.15);
+        bo.connect(lp);
+        lp.connect(bg);
+        bg.connect(bgm);
+        bo.start(time);
+        bo.stop(time + 0.16);
+      }
+
+      // 5. Piano / Brass Harmonic Stabs
+      const chord = chordHits[step % 64];
+      if (chord) {
+        chord.forEach((freq) => {
+          const co = c.createOscillator();
+          co.type = 'triangle';
+          co.frequency.setValueAtTime(freq, time);
+          const cg = c.createGain();
+          cg.gain.setValueAtTime(0.075, time);
+          cg.gain.exponentialRampToValueAtTime(0.001, time + 0.16);
+          co.connect(cg);
+          cg.connect(bgm);
+          co.start(time);
+          co.stop(time + 0.18);
+        });
+      }
+
+      // 6. Soaring Heroic Brass Lead Ostinato
+      const lf = leadSeq[step % leadSeq.length];
+      if (lf > 0) {
+        const lp = c.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(1600, time);
+        lp.frequency.exponentialRampToValueAtTime(3600, time + 0.05);
+        lp.frequency.exponentialRampToValueAtTime(1400, time + 0.24);
+        const lg = c.createGain();
+        lg.gain.setValueAtTime(0.001, time);
+        lg.gain.linearRampToValueAtTime(0.14, time + 0.018);
+        lg.gain.exponentialRampToValueAtTime(0.001, time + 0.25);
+        lp.connect(lg);
+        lg.connect(bgm);
+
+        [-6, 6].forEach((det) => {
+          const lo = c.createOscillator();
+          lo.type = 'sawtooth';
+          lo.frequency.setValueAtTime(lf, time);
+          lo.detune.setValueAtTime(det, time);
+          lo.connect(lp);
+          lo.start(time);
+          lo.stop(time + 0.27);
+        });
+      }
+    };
+
+    window.clearInterval(this.bgmTimerId);
+    this.bgmTimerId = window.setInterval(() => {
+      if (!this.bgmRunning || this._muted || this.bgmPaused) return;
+      const c = this.ctx;
+      if (!c) return;
+      if (c.state === 'suspended') {
+        c.resume().catch(() => {});
+        return;
+      }
+      if (this.bgmNextNoteTime < c.currentTime - 0.15) {
+        this.bgmNextNoteTime = c.currentTime + 0.02;
+      }
+      while (this.bgmNextNoteTime < c.currentTime + 0.14) {
+        scheduleStep(this.bgmStep, this.bgmNextNoteTime);
+        this.bgmNextNoteTime += stepSec;
+        this.bgmStep = (this.bgmStep + 1) % 64;
+      }
+    }, 40);
+  }
+
+  public stopBattleBgm(): void {
+    this.bgmRunning = false;
+    this.bgmPaused = false;
+    if (this.bgmTimerId) {
+      window.clearInterval(this.bgmTimerId);
+      this.bgmTimerId = 0;
+    }
   }
 }
 

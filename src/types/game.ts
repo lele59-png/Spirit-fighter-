@@ -12,6 +12,10 @@ export type RankTier =
   | 'Lagenda'
   | 'Mitos';
 
+export type SpiritRankGrade = 'C' | 'B' | 'A' | 'S' | 'SSS';
+export type BotDifficulty = 'senang' | 'normal' | 'ganas' | 'sukar';
+export type ArenaStageId = 'bandar_malam' | 'kuil_purba' | 'gunung_berapi';
+
 export type SkillKind = 'rush' | 'dash_slam' | 'aoe_burst' | 'projectile' | 'shield_aura' | 'snipe_beam';
 
 export interface SkillDefinition {
@@ -82,6 +86,9 @@ export interface PlayerProgression {
   equippedSkins: Record<SpiritId, string>;
   unlockedSkills: string[];
   equippedAltSkills: Record<SpiritId, boolean>;
+  unlockedSpirits?: SpiritId[];
+  spiritCounts?: Record<SpiritId, number>;
+  spiritCooldowns?: Partial<Record<SpiritId, number>>;
   isRegistered?: boolean;
   hasSpirit?: boolean;
   birthYear?: number | null;

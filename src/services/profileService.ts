@@ -11,7 +11,10 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase.ts';
-import { getRankTierFromStars } from '../data/spirits.ts';
+import {
+  getRankTierFromStars,
+  SPIRIT_DEFEAT_COOLDOWN_MS,
+} from '../data/spirits.ts';
 import {
   GameMode,
   MatchSummaryRecord,
@@ -76,6 +79,15 @@ export function createDefaultProfile(uid = 'offline_player', displayName = 'Pema
       benteng: false,
       panah: false,
     },
+    unlockedSpirits: [],
+    spiritCounts: {
+      guruh: 0,
+      bayang: 0,
+      bara: 0,
+      benteng: 0,
+      panah: 0,
+    },
+    spiritCooldowns: {},
     isRegistered: false,
     hasSpirit: false,
     birthYear: null,
@@ -93,13 +105,58 @@ export function loadLocalProfile(): PlayerProgression {
     const friendId = parsed.friendId && /^[a-zA-Z0-9_\-]{3,32}$/.test(parsed.friendId)
       ? parsed.friendId
       : generatePlayerFriendId(name);
+    const rawUnlocked = Array.isArray(parsed.unlockedSpirits) ? parsed.unlockedSpirits : null;
+    const validIds: SpiritId[] = ['guruh', 'bayang', 'bara', 'benteng', 'panah'];
+    let unlockedSpirits: SpiritId[];
+    if (rawUnlocked) {
+      unlockedSpirits = Array.from(
+        new Set(rawUnlocked.filter((id): id is SpiritId => validIds.includes(id as SpiritId))),
+      );
+    } else if (parsed.hasSpirit && parsed.selectedSpiritId && validIds.includes(parsed.selectedSpiritId)) {
+      // Legacy save migration: keep only the player's summoned spirit unlocked
+      unlockedSpirits = [parsed.selectedSpiritId];
+    } else {
+      unlockedSpirits = [];
+    }
+
+    const spiritCounts: Record<SpiritId, number> = {
+      ...defaults.spiritCounts!,
+      ...(parsed.spiritCounts || {}),
+    };
+    for (const id of unlockedSpirits) {
+      if ((spiritCounts[id] || 0) < 1) {
+        spiritCounts[id] = 1;
+      }
+    }
+
+    const nowMs = Date.now();
+    const cleanedCooldowns: Partial<Record<SpiritId, number>> = {};
+    if (parsed.spiritCooldowns && typeof parsed.spiritCooldowns === 'object') {
+      for (const id of validIds) {
+        const until = Number(parsed.spiritCooldowns[id] || 0);
+        if (until > nowMs) {
+          cleanedCooldowns[id] = until;
+        }
+      }
+    }
+
+    const hasSpirit = unlockedSpirits.length > 0;
+    const resolvedSelected =
+      hasSpirit && !unlockedSpirits.includes(parsed.selectedSpiritId || defaults.selectedSpiritId)
+        ? unlockedSpirits[0]
+        : parsed.selectedSpiritId || defaults.selectedSpiritId;
+
     return {
       ...defaults,
       ...parsed,
       displayName: name,
       friendId,
+      selectedSpiritId: resolvedSelected,
+      unlockedSpirits,
+      spiritCounts,
+      spiritCooldowns: cleanedCooldowns,
       isRegistered: Boolean(parsed.isRegistered),
-      hasSpirit: Boolean(parsed.hasSpirit),
+      hasSpirit,
       birthYear: typeof parsed.birthYear === 'number' ? parsed.birthYear : null,
       age18FreeUpgradeClaimed: Boolean(parsed.age18FreeUpgradeClaimed),
       spiritLevels: { ...defaults.spiritLevels, ...(parsed.spiritLevels || {}) },
@@ -145,6 +202,9 @@ export function saveLocalMatch(record: MatchSummaryRecord): MatchSummaryRecord[]
 
 function stripLocalOnlyFields(profile: PlayerProgression) {
   const {
+    unlockedSpirits: _unlockedSpirits,
+    spiritCounts: _spiritCounts,
+    spiritCooldowns: _spiritCooldowns,
     isRegistered: _isRegistered,
     hasSpirit: _hasSpirit,
     birthYear: _birthYear,
@@ -198,8 +258,11 @@ export async function syncOrCreateCloudProfile(
           ...createDefaultProfile().equippedAltSkills,
           ...(data.equippedAltSkills || {}),
         },
+        unlockedSpirits: local.unlockedSpirits || [],
+        spiritCounts: local.spiritCounts || createDefaultProfile().spiritCounts,
+        spiritCooldowns: local.spiritCooldowns || {},
         isRegistered: local.isRegistered,
-        hasSpirit: local.hasSpirit,
+        hasSpirit: Boolean(local.unlockedSpirits && local.unlockedSpirits.length > 0),
         birthYear: local.birthYear,
         age18FreeUpgradeClaimed: local.age18FreeUpgradeClaimed,
       };
@@ -287,11 +350,17 @@ export async function recordMatchResult(
   deaths: number,
   assists: number,
   durationSec: number,
+  options?: {
+    defeatedSpiritIds?: SpiritId[];
+    lostThreeRoundMatch?: boolean;
+  },
 ): Promise<{
   updatedProfile: PlayerProgression;
   coinsEarned: number;
   diamondsEarned: number;
   starDelta: number;
+  capturedSpirits: SpiritId[];
+  lockedSpiritUntilMs: number | null;
 }> {
   const isWin = result === 'win';
   let coinsEarned = isWin ? 260 : 120;
@@ -316,6 +385,41 @@ export async function recordMatchResult(
     coinsEarned += Math.min(kills * 18 + assists * 8, 220);
   }
 
+  // Capture defeated rival Spirit(s) on victory (players can own many!)
+  const defeatedList = mode !== 'training' ? options?.defeatedSpiritIds || [] : [];
+  const nextUnlocked = new Set<SpiritId>(profile.unlockedSpirits || []);
+  const nextCounts: Record<SpiritId, number> = {
+    guruh: 0,
+    bayang: 0,
+    bara: 0,
+    benteng: 0,
+    panah: 0,
+    ...(profile.spiritCounts || {}),
+  };
+  const capturedSpirits: SpiritId[] = [];
+  for (const defId of defeatedList) {
+    nextUnlocked.add(defId);
+    nextCounts[defId] = (nextCounts[defId] || 0) + 1;
+    capturedSpirits.push(defId);
+  }
+
+  // Lock player's Spirit for several minutes after losing a 3-round match
+  const nextCooldowns: Partial<Record<SpiritId, number>> = {
+    ...(profile.spiritCooldowns || {}),
+  };
+  const nowMs = Date.now();
+  (Object.keys(nextCooldowns) as SpiritId[]).forEach((k) => {
+    if ((nextCooldowns[k] || 0) <= nowMs) {
+      delete nextCooldowns[k];
+    }
+  });
+  let lockedSpiritUntilMs: number | null = null;
+  if (mode !== 'training' && options?.lostThreeRoundMatch) {
+    lockedSpiritUntilMs = nowMs + SPIRIT_DEFEAT_COOLDOWN_MS;
+    nextCooldowns[spiritId] = lockedSpiritUntilMs;
+  }
+
+  const unlockedArr = Array.from(nextUnlocked);
   const nextStars = Math.max(0, profile.rankStars + starDelta);
   const updatedProfile: PlayerProgression = {
     ...profile,
@@ -325,6 +429,10 @@ export async function recordMatchResult(
     rankTier: getRankTierFromStars(nextStars),
     wins: profile.wins + (mode !== 'training' && isWin ? 1 : 0),
     losses: profile.losses + (mode !== 'training' && !isWin ? 1 : 0),
+    unlockedSpirits: unlockedArr,
+    spiritCounts: nextCounts,
+    spiritCooldowns: nextCooldowns,
+    hasSpirit: unlockedArr.length > 0,
   };
 
   const matchRecord: MatchSummaryRecord = {
@@ -368,7 +476,14 @@ export async function recordMatchResult(
     }
   }
 
-  return { updatedProfile, coinsEarned, diamondsEarned, starDelta };
+  return {
+    updatedProfile,
+    coinsEarned,
+    diamondsEarned,
+    starDelta,
+    capturedSpirits,
+    lockedSpiritUntilMs,
+  };
 }
 
 export async function fetchLeaderboard(): Promise<

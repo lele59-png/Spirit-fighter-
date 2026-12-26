@@ -1,4 +1,4 @@
-import { RankTier, SpiritDefinition, SpiritId } from '../types/game.ts';
+import { RankTier, SpiritDefinition, SpiritId, SpiritRankGrade } from '../types/game.ts';
 
 export const SPIRITS: Record<SpiritId, SpiritDefinition> = {
   guruh: {
@@ -578,6 +578,166 @@ export function getRankTierFromStars(stars: number): RankTier {
 
 export function getDiamondUpgradeCost(currentLevel: number): number {
   return 15 + currentLevel * 12;
+}
+
+export interface SpiritGradeInfo {
+  grade: SpiritRankGrade;
+  level: number;
+  rarityLabel: string;
+  color: string;
+  borderHex: string;
+  bgHex: string;
+  textClass: string;
+  badgeStyleClass: string;
+  statMultiplier: number;
+  isSSS: boolean;
+}
+
+export const SPIRIT_GRADE_TIERS: {
+  grade: SpiritRankGrade;
+  minLevel: number;
+  maxLevel: number;
+  rarityLabel: string;
+  color: string;
+  borderHex: string;
+  bgHex: string;
+  textClass: string;
+  badgeStyleClass: string;
+}[] = [
+  {
+    grade: 'C',
+    minLevel: 1,
+    maxLevel: 2,
+    rarityLabel: 'Biasa',
+    color: '#cbd5e1',
+    borderHex: '#64748b',
+    bgHex: 'rgba(15, 23, 42, 0.92)',
+    textClass: 'text-slate-300',
+    badgeStyleClass: 'border-slate-500/80 bg-slate-900/90 text-slate-200',
+  },
+  {
+    grade: 'B',
+    minLevel: 3,
+    maxLevel: 4,
+    rarityLabel: 'Jarang',
+    color: '#38bdf8',
+    borderHex: '#0284c7',
+    bgHex: 'rgba(8, 47, 73, 0.92)',
+    textClass: 'text-sky-300',
+    badgeStyleClass: 'border-sky-400/80 bg-sky-950/90 text-sky-200',
+  },
+  {
+    grade: 'A',
+    minLevel: 5,
+    maxLevel: 6,
+    rarityLabel: 'Epik',
+    color: '#c084fc',
+    borderHex: '#9333ea',
+    bgHex: 'rgba(59, 7, 100, 0.92)',
+    textClass: 'text-purple-300',
+    badgeStyleClass: 'border-purple-400/80 bg-purple-950/90 text-purple-200',
+  },
+  {
+    grade: 'S',
+    minLevel: 7,
+    maxLevel: 9,
+    rarityLabel: 'Lagenda',
+    color: '#fbbf24',
+    borderHex: '#f59e0b',
+    bgHex: 'rgba(69, 26, 3, 0.92)',
+    textClass: 'text-amber-300',
+    badgeStyleClass: 'border-amber-400/90 bg-amber-950/90 text-amber-200',
+  },
+  {
+    grade: 'SSS',
+    minLevel: 10,
+    maxLevel: 10,
+    rarityLabel: 'Paling Langka · Terkuat',
+    color: '#fde047',
+    borderHex: '#f43f5e',
+    bgHex: 'rgba(76, 5, 25, 0.95)',
+    textClass: 'text-yellow-300',
+    badgeStyleClass:
+      'border-yellow-300 bg-gradient-to-r from-rose-900 via-red-800 to-amber-700 text-yellow-200 shadow-[0_0_12px_rgba(250,204,21,0.65)]',
+  },
+];
+
+const SPIRIT_LEVEL_MULTIPLIERS: Record<number, number> = {
+  1: 1.0,
+  2: 1.12,
+  3: 1.25,
+  4: 1.38,
+  5: 1.54,
+  6: 1.7,
+  7: 1.92,
+  8: 2.15,
+  9: 2.4,
+  10: 2.9,
+};
+
+export function getSpiritGradeInfo(level: number): SpiritGradeInfo {
+  const safeLv = Math.max(1, Math.min(10, Math.round(level || 1)));
+  const tier =
+    SPIRIT_GRADE_TIERS.find((t) => safeLv >= t.minLevel && safeLv <= t.maxLevel) ||
+    SPIRIT_GRADE_TIERS[0];
+  return {
+    grade: tier.grade,
+    level: safeLv,
+    rarityLabel: tier.rarityLabel,
+    color: tier.color,
+    borderHex: tier.borderHex,
+    bgHex: tier.bgHex,
+    textClass: tier.textClass,
+    badgeStyleClass: tier.badgeStyleClass,
+    statMultiplier: SPIRIT_LEVEL_MULTIPLIERS[safeLv] ?? 1.0,
+    isSSS: tier.grade === 'SSS',
+  };
+}
+
+export function formatSpiritGradeLabel(level: number): string {
+  const info = getSpiritGradeInfo(level);
+  return `${info.grade} · Lv.${info.level}`;
+}
+
+export const SPIRIT_DEFEAT_COOLDOWN_MS = 3 * 60 * 1000; // 3 minutes rest after losing 3 rounds
+
+export const SPIRIT_UNLOCK_COSTS: Record<SpiritId, number> = {
+  guruh: 600,
+  bayang: 650,
+  bara: 700,
+  benteng: 600,
+  panah: 650,
+};
+
+export function isSpiritUnlocked(
+  unlockedSpirits: SpiritId[] | undefined,
+  spiritId: SpiritId,
+): boolean {
+  return Boolean(unlockedSpirits && unlockedSpirits.includes(spiritId));
+}
+
+export function getSpiritCooldownRemainingSec(
+  spiritCooldowns: Partial<Record<SpiritId, number>> | undefined,
+  spiritId: SpiritId,
+  nowMs: number = Date.now(),
+): number {
+  const until = spiritCooldowns?.[spiritId];
+  if (!until || until <= nowMs) return 0;
+  return Math.ceil((until - nowMs) / 1000);
+}
+
+export function formatCooldownMmSs(totalSec: number): string {
+  const safe = Math.max(0, Math.floor(totalSec));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function getTotalOwnedSpiritCount(
+  spiritCounts: Record<SpiritId, number> | undefined,
+): number {
+  if (!spiritCounts) return 0;
+  return Object.values(spiritCounts).reduce((sum, n) => sum + (n > 0 ? n : 0), 0);
 }
 
 export const MATCH_ITEMS = [
