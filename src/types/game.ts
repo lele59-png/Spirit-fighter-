@@ -1,5 +1,5 @@
 export type SpiritId = 'guruh' | 'bayang' | 'bara' | 'benteng' | 'panah';
-export type GameMode = 'ranked' | 'classic' | 'training';
+export type GameMode = 'arcade' | 'ranked' | 'classic' | 'training';
 export type ConnectionMode = 'offline' | 'online';
 export type TeamSide = 'blue' | 'red';
 export type LaneId = 'top' | 'mid' | 'bot';

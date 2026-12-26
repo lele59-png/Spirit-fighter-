@@ -221,7 +221,7 @@ export const SkinSkillSimulator3D: React.FC<SkinSkillSimulator3DProps> = ({
 
       const spirit = SPIRITS[spId];
       const skin = spirit.skins.find((s) => s.id === skId) || spirit.skins[0];
-      fighterRig = buildArticulatedFighterRig(skin.fighterPrimary, skin.fighterTrim, 'blue');
+      fighterRig = buildArticulatedFighterRig(skin.fighterPrimary, skin.fighterTrim, 'blue', spId);
       standRig = buildArticulatedStandRig(spId, skin.standPrimary, skin.standEmissive, spLevel);
 
       fighterRig.group.position.set(0, 0, 0.35);

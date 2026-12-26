@@ -740,6 +740,44 @@ class SoundSynth {
       this.playTone('triangle', f, f, 0.38, 0.15, i * 0.11, true);
     });
   }
+
+  public playGuardBlock(): void {
+    if (!this.canPlay('blk', 65)) return;
+    if (!this.ensureContext()) return;
+    this.playTone('square', 220, 88, 0.08, 0.16);
+    this.playFilteredNoise('bandpass', 1800, 620, 0.07, 0.18, 0, 2.2);
+  }
+
+  public playParryRing(): void {
+    if (!this.canPlay('parry', 120)) return;
+    if (!this.ensureContext()) return;
+    this.playTone('sine', 1320, 1760, 0.36, 0.22, 0, true);
+    this.playTone('triangle', 2637, 2093, 0.44, 0.16, 0.01, true);
+    this.playFilteredNoise('highpass', 3800, 1400, 0.18, 0.24, 0, 2.0, true);
+  }
+
+  public playWallSplat(): void {
+    if (!this.canPlay('wall', 120)) return;
+    if (!this.ensureContext()) return;
+    this.playTone('sine', 140, 28, 0.38, 0.42, 0, true);
+    this.playFilteredNoise('lowpass', 1100, 120, 0.34, 0.36, 0, 0.9, true);
+  }
+
+  public playRoundBell(): void {
+    if (!this.canPlay('bell', 260)) return;
+    if (!this.ensureContext()) return;
+    this.playTone('triangle', 659.25, 652, 0.85, 0.22, 0, true);
+    this.playTone('sine', 1318.5, 1304, 0.7, 0.14, 0, true);
+    this.playTone('sine', 1975.5, 1960, 0.55, 0.08, 0, true);
+  }
+
+  public playKoImpact(): void {
+    if (!this.canPlay('ko', 400)) return;
+    if (!this.ensureContext()) return;
+    this.playTone('sine', 190, 20, 1.05, 0.52, 0, true);
+    this.playFilteredNoise('lowpass', 2800, 75, 1.1, 0.44, 0, 0.7, true);
+    this.playSpiritHornChord([98, 146.83, 196, 293.66], 1.1, 0.18, 0.08);
+  }
 }
 
 export const soundSynth = new SoundSynth();

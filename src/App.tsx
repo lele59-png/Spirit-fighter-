@@ -14,6 +14,7 @@ import {
   Play,
   Shield,
   Sparkles,
+  Swords,
   Trophy,
   User as UserIcon,
   Users,
@@ -34,6 +35,7 @@ import { OnlineLobbyModal } from './components/OnlineLobbyModal.tsx';
 import { PlayerRegisterGate } from './components/PlayerRegisterGate.tsx';
 import { ProfileModal } from './components/ProfileModal.tsx';
 import { RosterUpgradeModal } from './components/RosterUpgradeModal.tsx';
+import { SimulatorAction, SkinSkillSimulator3D } from './components/SkinSkillSimulator3D.tsx';
 import { SpiritFacePortrait } from './components/SpiritFacePortrait.tsx';
 import { FaceRevealEvent, SpiritFaceRevealModal } from './components/SpiritFaceRevealModal.tsx';
 import { getAgeByYear, getSpiritFaceForm } from './data/spiritFaces.ts';
@@ -115,7 +117,7 @@ function SpiritFighterApp() {
   );
   const [showInAppLogin, setShowInAppLogin] = useState(false);
   const [profile, setProfile] = useState<PlayerProgression>(() => loadLocalProfile());
-  const [selectedMode, setSelectedMode] = useState<GameMode>('classic');
+  const [selectedMode, setSelectedMode] = useState<GameMode>('arcade');
   const [connectionMode, setConnectionMode] = useState<ConnectionMode>('offline');
 
   const [showRoster, setShowRoster] = useState(false);
@@ -147,6 +149,8 @@ function SpiritFighterApp() {
 
   const [screen, setScreen] = useState<'title' | 'playing'>('title');
   const [matchKey, setMatchKey] = useState(1);
+  const [lobbyPreviewAction, setLobbyPreviewAction] = useState<SimulatorAction>('idle');
+  const [lobbyActionTrigger, setLobbyActionTrigger] = useState(1);
   const [onlineSession, setOnlineSession] = useState<{
     ws: WebSocket;
     room: OnlineRoomState;
@@ -571,12 +575,140 @@ function SpiritFighterApp() {
         </div>
       </div>
 
-      {/* Center Stage: Selected Guardian Spirit Face + 3 Modes + Play CTA */}
-      <div className="relative z-10 grid min-h-0 w-full flex-1 grid-cols-12 items-center gap-2 px-2 py-1 sm:gap-4 sm:px-5 overflow-y-auto">
-        {/* Left: Registered Hero + Selected Guardian Spirit Face Card */}
-        <div className="col-span-5">
-          <div className="crimson-panel overflow-hidden rounded-xl border">
-            {/* Player Name + Friend ID Row */}
+      {/* Tekken 8 Diagonal Halftone & Slash Stage Accents */}
+      <div className="pointer-events-none absolute inset-0 overflow-hidden">
+        <div
+          className="absolute -left-24 top-0 h-full w-1/2 -skew-x-[14deg] bg-gradient-to-r from-black/80 via-[#14060a]/60 to-transparent border-r border-red-600/25"
+        />
+        <div
+          className="absolute right-[14%] top-0 h-full w-48 -skew-x-[14deg] bg-gradient-to-b from-amber-500/10 via-red-600/12 to-transparent"
+        />
+      </div>
+
+      {/* Center Stage: Tekken 8 Left Arcade Menu Stack + Right Fighter & Spirit Showcase */}
+      <div className="relative z-10 grid min-h-0 w-full flex-1 grid-cols-12 items-center gap-3 px-3 py-1 sm:gap-5 sm:px-6 overflow-y-auto">
+        {/* LEFT COLUMN (Tekken 8 Slanted Menu Command Blades) */}
+        <div className="col-span-5 flex flex-col justify-center gap-2 sm:gap-2.5">
+          {/* Primary Angled Fight Blade */}
+          <button
+            onClick={handleStartAction}
+            className={`group relative flex w-full -skew-x-[12deg] items-center justify-between gap-2 border-2 px-4 py-3 sm:px-5 sm:py-3.5 text-left shadow-xl active:scale-[0.99] transition-all cursor-pointer ${
+              profile.hasSpirit
+                ? 'border-amber-300/85 bg-gradient-to-r from-red-700 via-red-600 to-amber-600 text-white shadow-red-950/90 hover:from-red-600 hover:to-amber-500'
+                : 'border-yellow-300/85 bg-gradient-to-r from-red-900 via-red-700 to-amber-700 text-white shadow-red-950'
+            }`}
+          >
+            <div className="skew-x-[12deg] flex items-center gap-2.5 min-w-0">
+              {profile.hasSpirit ? (
+                <Play className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 fill-current text-amber-200" />
+              ) : (
+                <Camera className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 text-amber-200" />
+              )}
+              <div className="min-w-0">
+                <div className="font-display text-sm sm:text-xl font-bold uppercase tracking-wider truncate">
+                  {profile.hasSpirit ? t.startPlay : 'Dapatkan Spirit Dahulu'}
+                </div>
+                <div className="text-[10px] sm:text-xs font-medium text-amber-100/90 truncate">
+                  {profile.hasSpirit
+                    ? `${selectedMode === 'arcade' ? t.modeArcade : selectedMode === 'ranked' ? t.modeRanked : selectedMode === 'training' ? t.modeTraining : t.modeClassic} · ${selectedMode === 'arcade' || connectionMode === 'offline' ? 'CPU' : 'Online'}`
+                    : 'Kamera / Import Gambar untuk mula'}
+                </div>
+              </div>
+            </div>
+            <span className="skew-x-[12deg] font-mono-num text-xs font-bold text-amber-200">
+              ▶
+            </span>
+          </button>
+
+          {/* Slanted 2x2 Mode Arcade Selector (One By One / Versus / Ranked / Dojo) */}
+          <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
+            {(
+              [
+                { id: 'arcade' as GameMode, label: t.modeArcade, desc: t.modeArcadeDesc, icon: Swords },
+                { id: 'classic' as GameMode, label: t.modeClassic, desc: t.modeClassicDesc, icon: Shield },
+                { id: 'ranked' as GameMode, label: t.modeRanked, desc: t.modeRankedDesc, icon: Crown },
+                { id: 'training' as GameMode, label: t.modeTraining, desc: t.modeTrainingDesc, icon: Sparkles },
+              ]
+            ).map((m) => {
+              const Icon = m.icon;
+              const active = selectedMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  onClick={() => {
+                    setSelectedMode(m.id);
+                    if (m.id === 'arcade') setConnectionMode('offline');
+                  }}
+                  title={m.desc}
+                  className={`flex -skew-x-[10deg] flex-col justify-between border px-2.5 py-1.5 sm:px-3 sm:py-2 text-left transition-all cursor-pointer ${
+                    active
+                      ? 'border-amber-400 bg-gradient-to-b from-red-900/85 to-[#17060a]/95 text-white shadow-lg shadow-red-950/70'
+                      : 'border-zinc-800/90 bg-[#0b0609]/90 text-zinc-300 hover:border-red-700/80'
+                  }`}
+                >
+                  <div className="skew-x-[10deg] flex items-center justify-between gap-1">
+                    <span className="font-display text-xs sm:text-sm font-bold uppercase tracking-wide truncate">
+                      {m.label}
+                    </span>
+                    <Icon className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-amber-300' : 'text-zinc-500'}`} />
+                  </div>
+                  <p className="skew-x-[10deg] mt-0.5 text-[9px] sm:text-[10px] leading-tight text-zinc-300 line-clamp-2">
+                    {m.desc}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Slanted CPU vs Online Versus Bar */}
+          <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
+            <button
+              onClick={() => setConnectionMode('offline')}
+              className={`flex -skew-x-[10deg] items-center justify-center gap-1.5 border py-2 text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
+                connectionMode === 'offline'
+                  ? 'border-red-500 bg-red-950/70 text-amber-200'
+                  : 'border-zinc-800 bg-[#0b0609]/88 text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <Bot className="skew-x-[10deg] h-3.5 w-3.5 shrink-0" />
+              <span className="skew-x-[10deg] truncate">{t.playOffline}</span>
+            </button>
+            <button
+              onClick={() => setConnectionMode('online')}
+              className={`flex -skew-x-[10deg] items-center justify-center gap-1.5 border py-2 text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
+                connectionMode === 'online'
+                  ? 'border-red-500 bg-red-950/70 text-amber-200'
+                  : 'border-zinc-800 bg-[#0b0609]/88 text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <Users className="skew-x-[10deg] h-3.5 w-3.5 shrink-0" />
+              <span className="skew-x-[10deg] truncate">{t.playOnline}</span>
+            </button>
+          </div>
+
+          {/* Secondary Tekken 8 Utility Stack */}
+          <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
+            <button
+              onClick={() => setShowRoster(true)}
+              className="flex -skew-x-[10deg] items-center justify-center gap-1.5 border border-red-600/75 bg-red-950/55 py-2 text-xs font-bold text-red-100 hover:bg-red-900/65 cursor-pointer"
+            >
+              <Sparkles className="skew-x-[10deg] h-3.5 w-3.5 text-amber-400 shrink-0" />
+              <span className="skew-x-[10deg] truncate">{t.rosterUpgrade}</span>
+            </button>
+            <button
+              onClick={handleOpenLeaderboard}
+              className="flex -skew-x-[10deg] items-center justify-center gap-1.5 border border-zinc-800 bg-[#0d0709]/92 py-2 text-xs font-bold text-zinc-200 hover:border-red-700 cursor-pointer"
+            >
+              <Trophy className="skew-x-[10deg] h-3.5 w-3.5 text-amber-400 shrink-0" />
+              <span className="skew-x-[10deg] truncate">{t.leaderboard}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* RIGHT COLUMN (Tekken 8 Character & Spirit Stage Showcase Plate) */}
+        <div className="col-span-7 flex flex-col justify-center">
+          <div className="crimson-panel relative overflow-hidden rounded-xl border border-red-700/60 shadow-[0_20px_50px_rgba(0,0,0,0.85)]">
+            {/* Top Player Identity Bar */}
             <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-red-950/80 bg-[#070405]/95 px-3 py-2">
               <div
                 onClick={() => setShowProfile(true)}
@@ -587,7 +719,7 @@ function SpiritFighterApp() {
                   <img
                     src={heroAvatar}
                     alt={profile.displayName}
-                    className="h-9 w-9 rounded-full border border-red-500 object-cover group-hover:scale-105 transition-transform"
+                    className="h-9 w-9 rounded-full border-2 border-amber-400/80 object-cover group-hover:scale-105 transition-transform"
                   />
                 ) : (
                   <div className="flex h-9 w-9 items-center justify-center rounded-full border border-red-900/70 bg-black text-red-400">
@@ -595,7 +727,7 @@ function SpiritFighterApp() {
                   </div>
                 )}
                 <div>
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-white group-hover:text-red-200">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-white group-hover:text-amber-300">
                     <span>{profile.displayName}</span>
                     {playerAge !== null && (
                       <span
@@ -609,27 +741,27 @@ function SpiritFighterApp() {
                       </span>
                     )}
                   </div>
-                  <div className="font-mono-num text-[11px] font-semibold text-red-400">
+                  <div className="font-mono-num text-[10px] sm:text-[11px] font-semibold text-red-400">
                     ID: {profile.friendId}
                   </div>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <button
                   onClick={() => {
                     navigator.clipboard?.writeText(profile.friendId).catch(() => {});
                     setCopiedFriendId(true);
                     window.setTimeout(() => setCopiedFriendId(false), 1600);
                   }}
-                  className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-200 hover:border-red-700 cursor-pointer"
+                  className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-900/90 px-2 py-1 text-[10px] font-semibold text-zinc-200 hover:border-red-700 cursor-pointer"
                 >
                   {copiedFriendId ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
                   <span>{copiedFriendId ? t.copied : t.copyId}</span>
                 </button>
                 <button
                   onClick={() => setShowCameraRegister(true)}
-                  className="flex items-center gap-1 rounded-md border border-red-600/70 bg-red-950/50 px-2.5 py-1.5 text-[11px] font-bold text-red-300 hover:bg-red-900/60 cursor-pointer"
+                  className="flex items-center gap-1 rounded border border-red-600/75 bg-red-950/60 px-2 py-1 text-[10px] font-bold text-amber-200 hover:bg-red-900/65 cursor-pointer"
                 >
                   <Camera className="h-3 w-3" />
                   <span>{t.cameraRegisterBtn}</span>
@@ -637,63 +769,156 @@ function SpiritFighterApp() {
               </div>
             </div>
 
-            <div className="flex items-center gap-3 p-2.5 sm:gap-4 sm:p-4">
+            {/* Hero & Guardian Spirit Center Spotlight — Live Interactive 3D Stage */}
+            <div className="relative flex flex-col sm:flex-row items-stretch gap-3 p-3 sm:gap-4 sm:p-3.5 bg-gradient-to-br from-[#16070c]/90 via-[#0a0508]/95 to-black/95">
               {profile.hasSpirit ? (
                 <>
-                  <div className="h-16 w-16 sm:h-24 sm:w-24 shrink-0 overflow-hidden rounded-xl border-2 border-red-600 bg-black shadow-lg shadow-red-950/70">
-                    <SpiritFacePortrait
-                      spiritId={selectedSpirit.id}
-                      level={profile.spiritLevels[selectedSpirit.id] || 1}
-                      showBadge
-                      className="h-full w-full"
-                    />
+                  <div className="relative h-36 sm:h-40 w-full sm:w-44 shrink-0 overflow-hidden rounded-xl border-2 border-amber-400/85 bg-[#070408] shadow-[0_0_28px_rgba(220,38,38,0.45)]">
+                    {!showRoster &&
+                    !showProfile &&
+                    !showCameraRegister &&
+                    !showEditProfileGate &&
+                    !showLeaderboard &&
+                    !showOnlineLobby &&
+                    !faceRevealEvent ? (
+                      <SkinSkillSimulator3D
+                        spiritId={selectedSpirit.id}
+                        skinId={profile.equippedSkins[selectedSpirit.id] || selectedSpirit.skins[0].id}
+                        spiritLevel={profile.spiritLevels[selectedSpirit.id] || 1}
+                        action={lobbyPreviewAction}
+                        actionTriggerId={lobbyActionTrigger}
+                      />
+                    ) : (
+                      <SpiritFacePortrait
+                        spiritId={selectedSpirit.id}
+                        level={profile.spiritLevels[selectedSpirit.id] || 1}
+                        showBadge
+                        className="h-full w-full"
+                      />
+                    )}
+                    <div className="pointer-events-none absolute top-1.5 left-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono-num text-[9px] font-bold text-amber-300 border border-amber-500/40">
+                      3D · SERET PUTAR
+                    </div>
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[10px] sm:text-xs font-semibold text-red-400 truncate">
-                      {selectedSpirit.role} · {selectedSpirit.element} · Lv.
-                      {profile.spiritLevels[selectedSpirit.id] || 1}
+                  <div className="min-w-0 flex-1 flex flex-col justify-between space-y-1.5">
+                    <div>
+                      <div className="flex items-center gap-2 text-[10px] sm:text-xs font-bold uppercase tracking-widest text-amber-300">
+                        <span>{selectedSpirit.role}</span>
+                        <span className="text-red-700">·</span>
+                        <span>{selectedSpirit.element}</span>
+                        <span className="text-red-700">·</span>
+                        <span className="font-mono-num text-red-400">
+                          Lv.{profile.spiritLevels[selectedSpirit.id] || 1}
+                        </span>
+                      </div>
+                      <h2 className="font-display text-xl sm:text-2xl font-bold uppercase tracking-wide text-white truncate drop-shadow-[0_2px_10px_rgba(220,38,38,0.65)]">
+                        {selectedSpirit.name}
+                      </h2>
+                      <div className="text-[11px] sm:text-xs font-semibold text-amber-200/90 truncate">
+                        {getSpiritFaceForm(selectedSpirit.id, profile.spiritLevels[selectedSpirit.id] || 1).faceName} · Penyeru: {profile.displayName}
+                      </div>
                     </div>
-                    <h2 className="font-display text-lg sm:text-2xl font-bold text-white truncate">
-                      {selectedSpirit.name}
-                    </h2>
-                    <div className="text-[11px] sm:text-xs font-semibold text-yellow-300/90 truncate">
-                      {getSpiritFaceForm(selectedSpirit.id, profile.spiritLevels[selectedSpirit.id] || 1).faceName}
+
+                    {/* Interactive 3D Action Stance Tester */}
+                    <div className="flex flex-wrap items-center gap-1">
+                      {(
+                        [
+                          { id: 'idle' as SimulatorAction, label: 'Sedia' },
+                          { id: 'attack' as SimulatorAction, label: 'Serang' },
+                          { id: 'skill1' as SimulatorAction, label: 'Roh S1' },
+                          { id: 'skill3' as SimulatorAction, label: 'Rage Art' },
+                        ]
+                      ).map((act) => (
+                        <button
+                          key={act.id}
+                          type="button"
+                          onClick={() => {
+                            setLobbyPreviewAction(act.id);
+                            setLobbyActionTrigger((k) => k + 1);
+                          }}
+                          className={`-skew-x-[10deg] border px-2 py-0.5 text-[10px] font-bold uppercase transition cursor-pointer ${
+                            lobbyPreviewAction === act.id
+                              ? 'border-amber-400 bg-red-700 text-white'
+                              : 'border-red-900/70 bg-black/75 text-zinc-300 hover:border-red-500'
+                          }`}
+                        >
+                          <span className="skew-x-[10deg] inline-block">{act.label}</span>
+                        </button>
+                      ))}
                     </div>
-                    <div className="text-[11px] sm:text-xs text-zinc-300 truncate">
-                      Pemanggil: {profile.displayName} ({selectedSpirit.fighterName})
+
+                    {/* Tekken 8 Fighter Combat Parameter Bars */}
+                    <div className="grid grid-cols-3 gap-2 pt-0.5">
+                      <div>
+                        <div className="flex justify-between text-[9px] font-bold uppercase text-zinc-400">
+                          <span>Kuasa</span>
+                          <span className="font-mono-num text-amber-300">{selectedSpirit.baseStats.atk}</span>
+                        </div>
+                        <div className="mt-0.5 h-1.5 -skew-x-[12deg] bg-zinc-900 overflow-hidden">
+                          <div
+                            className="h-full bg-gradient-to-r from-red-600 to-amber-400"
+                            style={{ width: `${Math.min(100, (selectedSpirit.baseStats.atk / 190) * 100)}%` }}
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-[9px] font-bold uppercase text-zinc-400">
+                          <span>Laju</span>
+                          <span className="font-mono-num text-sky-300">{selectedSpirit.baseStats.speed}</span>
+                        </div>
+                        <div className="mt-0.5 h-1.5 -skew-x-[12deg] bg-zinc-900 overflow-hidden">
+                          <div
+                            className="h-full bg-gradient-to-r from-sky-500 to-cyan-300"
+                            style={{ width: `${Math.min(100, (selectedSpirit.baseStats.speed / 15) * 100)}%` }}
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-[9px] font-bold uppercase text-zinc-400">
+                          <span>Tahan</span>
+                          <span className="font-mono-num text-emerald-300">{selectedSpirit.baseStats.def}</span>
+                        </div>
+                        <div className="mt-0.5 h-1.5 -skew-x-[12deg] bg-zinc-900 overflow-hidden">
+                          <div
+                            className="h-full bg-gradient-to-r from-emerald-600 to-lime-400"
+                            style={{ width: `${Math.min(100, (selectedSpirit.baseStats.def / 55) * 100)}%` }}
+                          />
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </>
               ) : (
-                <div className="flex w-full items-center gap-3">
-                  <div className="flex h-16 w-16 sm:h-24 sm:w-24 shrink-0 items-center justify-center rounded-xl border-2 border-dashed border-red-500/80 bg-black text-red-400">
-                    <Camera className="h-7 w-7" />
+                <div className="flex w-full items-center gap-3.5 py-2">
+                  <div className="flex h-20 w-20 sm:h-24 sm:w-24 shrink-0 items-center justify-center rounded-xl border-2 border-dashed border-amber-400/80 bg-black text-amber-300">
+                    <Camera className="h-8 w-8" />
                   </div>
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-yellow-300">
-                      Langkah Wajib Sebelum Main
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-amber-300">
+                      Langkah Wajib Sebelum Bertarung
                     </div>
-                    <h2 className="font-display text-base sm:text-xl font-bold text-white leading-tight">
-                      Belum Ada Spirit
+                    <h2 className="font-display text-lg sm:text-2xl font-bold text-white leading-tight">
+                      Belum Ada Spirit Penjaga
                     </h2>
-                    <p className="text-[11px] text-zinc-300">
-                      Dapatkan Spirit melalui kamera atau import gambar dahulu untuk membuka arena.
+                    <p className="text-[11px] sm:text-xs text-zinc-300">
+                      Tekan butang di kiri untuk tangkap muka atau import gambar dan seru Roh Penjaga anda ke arena 1v1.
                     </p>
                   </div>
                 </div>
               )}
             </div>
 
-            <div className="grid grid-cols-5 gap-1.5 border-t border-red-950/80 bg-[#070405]/95 p-2 sm:gap-2 sm:p-3">
+            {/* Bottom 5-Fighter Quick Select Strip */}
+            <div className="grid grid-cols-5 gap-1.5 border-t border-red-950/80 bg-[#070405]/95 p-2 sm:gap-2 sm:p-2.5">
               {SPIRIT_LIST.map((sp) => (
                 <button
                   key={sp.id}
                   onClick={() => handleSelectSpirit(sp.id)}
                   title={`${sp.name} (Lv.${profile.spiritLevels[sp.id] || 1})`}
-                  className={`overflow-hidden rounded-lg border transition-all cursor-pointer ${
+                  className={`relative overflow-hidden rounded-lg border transition-all cursor-pointer ${
                     sp.id === profile.selectedSpiritId
-                      ? 'border-red-500 scale-105 shadow-md shadow-red-950'
-                      : 'border-zinc-800 opacity-65 hover:opacity-100 hover:border-red-800'
+                      ? 'border-amber-400 scale-[1.04] shadow-[0_0_12px_rgba(245,158,11,0.5)]'
+                      : 'border-zinc-800 opacity-65 hover:opacity-100 hover:border-red-700'
                   }`}
                 >
                   <SpiritFacePortrait
@@ -706,110 +931,12 @@ function SpiritFighterApp() {
                 </button>
               ))}
             </div>
-
-            <div className="flex gap-2 border-t border-red-950/80 p-2 sm:p-3">
-              <button
-                onClick={() => setShowRoster(true)}
-                className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-red-600/70 bg-red-950/55 py-2 text-xs sm:text-sm font-bold text-red-200 hover:bg-red-900/65 cursor-pointer whitespace-nowrap"
-              >
-                <Sparkles className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-red-400" />
-                <span>{t.rosterUpgrade}</span>
-              </button>
-              <button
-                onClick={handleOpenLeaderboard}
-                className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/90 px-3 py-2 text-xs sm:text-sm font-bold text-zinc-200 hover:border-red-800 cursor-pointer whitespace-nowrap"
-              >
-                <Trophy className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-red-500" />
-                <span>{t.leaderboard}</span>
-              </button>
-            </div>
           </div>
-        </div>
-
-        {/* Right: 5v5 Mode Selection + Offline/Online + Primary Launch */}
-        <div className="col-span-7 space-y-2.5 sm:space-y-4">
-          <div className="grid grid-cols-3 gap-2 sm:gap-3">
-            {(
-              [
-                { id: 'classic' as GameMode, label: t.modeClassic, desc: t.modeClassicDesc, icon: Shield },
-                { id: 'ranked' as GameMode, label: t.modeRanked, desc: t.modeRankedDesc, icon: Crown },
-                { id: 'training' as GameMode, label: t.modeTraining, desc: t.modeTrainingDesc, icon: Sparkles },
-              ]
-            ).map((m) => {
-              const Icon = m.icon;
-              const active = selectedMode === m.id;
-              return (
-                <button
-                  key={m.id}
-                  onClick={() => setSelectedMode(m.id)}
-                  className={`flex flex-col justify-between rounded-xl border p-2.5 sm:p-4 text-left transition-all cursor-pointer ${
-                    active
-                      ? 'border-red-500 bg-red-950/60 shadow-lg shadow-red-950/70'
-                      : 'border-zinc-800/90 bg-[#0d0709]/88 hover:border-red-900/70'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="font-display text-sm sm:text-lg font-bold text-white truncate">{m.label}</span>
-                    <Icon className={`h-4 w-4 sm:h-5 sm:w-5 shrink-0 ${active ? 'text-red-400' : 'text-zinc-500'}`} />
-                  </div>
-                  <p className="mt-1 sm:mt-2 text-[10px] sm:text-xs leading-snug text-zinc-300 line-clamp-2 sm:line-clamp-none">{m.desc}</p>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Offline vs Online Segmented Switch */}
-          <div className="grid grid-cols-2 gap-2 sm:gap-3">
-            <button
-              onClick={() => setConnectionMode('offline')}
-              className={`flex items-center justify-center gap-1.5 rounded-xl border py-2 sm:py-3 text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                connectionMode === 'offline'
-                  ? 'border-red-500/80 bg-red-950/55 text-red-100'
-                  : 'border-zinc-800 bg-[#0d0709]/88 text-zinc-400 hover:text-zinc-200 hover:border-red-900/60'
-              }`}
-            >
-              <Bot className="h-4 w-4 shrink-0" />
-              <span className="truncate">{t.playOffline}</span>
-            </button>
-            <button
-              onClick={() => setConnectionMode('online')}
-              className={`flex items-center justify-center gap-1.5 rounded-xl border py-2 sm:py-3 text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                connectionMode === 'online'
-                  ? 'border-red-500/80 bg-red-950/55 text-red-100'
-                  : 'border-zinc-800 bg-[#0d0709]/88 text-zinc-400 hover:text-zinc-200 hover:border-red-900/60'
-              }`}
-            >
-              <Users className="h-4 w-4 shrink-0" />
-              <span className="truncate">{t.playOnline}</span>
-            </button>
-          </div>
-
-          {/* Primary Start CTA (Locked until player obtains a Spirit!) */}
-          <button
-            onClick={handleStartAction}
-            className={`flex w-full items-center justify-center gap-2 sm:gap-3 rounded-xl border py-3 sm:py-4 font-display text-base sm:text-xl font-bold tracking-wide text-white shadow-xl active:scale-[0.99] transition-all cursor-pointer ${
-              profile.hasSpirit
-                ? 'border-red-400/50 bg-gradient-to-b from-red-600 to-red-800 shadow-red-950/90 hover:from-red-500 hover:to-red-700'
-                : 'border-yellow-400/70 bg-gradient-to-r from-red-800 via-red-600 to-amber-700 shadow-red-950 hover:from-red-700 hover:to-amber-600'
-            }`}
-          >
-            {profile.hasSpirit ? (
-              <>
-                <Play className="h-5 w-5 sm:h-6 sm:w-6 fill-current" />
-                <span>{t.startPlay}</span>
-              </>
-            ) : (
-              <>
-                <Camera className="h-5 w-5 sm:h-6 sm:w-6" />
-                <span>Dapatkan Spirit Dahulu (Kamera / Import)</span>
-              </>
-            )}
-          </button>
         </div>
       </div>
 
       {/* Bottom Single Control-Hint Line */}
-      <div className="relative z-10 px-4 py-1.5 sm:px-6 sm:py-2.5 text-center text-[10px] sm:text-xs font-medium text-zinc-400">
+      <div className="relative z-10 px-4 py-1 sm:px-6 sm:py-2 text-center text-[10px] sm:text-xs font-medium text-zinc-400">
         {t.controlsHint}
       </div>
 

@@ -298,7 +298,11 @@ export async function recordMatchResult(
   let diamondsEarned = isWin ? 18 : 6;
   let starDelta = 0;
 
-  if (mode === 'ranked') {
+  if (mode === 'arcade') {
+    coinsEarned = 180 + kills * 145;
+    diamondsEarned = 10 + kills * 10;
+    starDelta = 0;
+  } else if (mode === 'ranked') {
     coinsEarned = isWin ? 360 : 150;
     diamondsEarned = isWin ? 32 : 10;
     starDelta = isWin ? 1 : profile.rankStars > 0 ? -1 : 0;
@@ -308,7 +312,9 @@ export async function recordMatchResult(
     starDelta = 0;
   }
 
-  coinsEarned += Math.min(kills * 18 + assists * 8, 220);
+  if (mode !== 'arcade') {
+    coinsEarned += Math.min(kills * 18 + assists * 8, 220);
+  }
 
   const nextStars = Math.max(0, profile.rankStars + starDelta);
   const updatedProfile: PlayerProgression = {
@@ -342,17 +348,18 @@ export async function recordMatchResult(
   if (currentUser && currentUser.emailVerified) {
     const uid = currentUser.uid;
     const matchPath = `players/${uid}/matches/${matchRecord.id}`;
+    const cloudMode = mode === 'arcade' ? 'classic' : mode;
     try {
       await setDoc(doc(db, 'players', uid, 'matches', matchRecord.id), {
         ownerId: uid,
-        mode,
+        mode: cloudMode,
         spiritId,
         result,
         kills: Math.max(0, Math.floor(kills)),
         deaths: Math.max(0, Math.floor(deaths)),
         assists: Math.max(0, Math.floor(assists)),
-        coinsEarned,
-        diamondsEarned,
+        coinsEarned: Math.min(10000, coinsEarned),
+        diamondsEarned: Math.min(1000, diamondsEarned),
         durationSec: Math.max(1, Math.floor(durationSec)),
         createdAt: serverTimestamp(),
       });

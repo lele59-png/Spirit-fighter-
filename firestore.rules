@@ -85,7 +85,7 @@ service cloud.firestore {
         'coinsEarned', 'diamondsEarned', 'durationSec', 'createdAt'
       ]) &&
       data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId) &&
-      data.mode in ['ranked', 'classic', 'training'] &&
+      data.mode in ['arcade', 'ranked', 'classic', 'training'] &&
       data.spiritId is string && isValidSpiritId(data.spiritId) &&
       data.result in ['win', 'loss'] &&
       data.kills is int && data.kills >= 0 && data.kills <= 200 &&

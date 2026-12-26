@@ -1,0 +1,1696 @@
+import { SPIRITS, SPIRIT_LIST } from '../data/spirits.ts';
+import {
+  FightCalloutKind,
+  FighterAction,
+  FighterInput,
+  FighterSimEntity,
+  FightImpactEvent,
+  FightSnapshot,
+  HitHeight,
+} from '../types/fighter.ts';
+import { GameMode, SpiritId } from '../types/game.ts';
+
+export const STAGE_HALF_X = 7.4;
+export const GRAVITY = -34;
+export const FIGHTER_MIN_SEP = 1.18;
+export const ROUND_SECONDS = 99;
+
+export interface FighterAudioHook {
+  onHit?: (kind: 'light' | 'heavy' | 'launcher' | 'counter' | 'wall', spiritId: SpiritId) => void;
+  onBlock?: () => void;
+  onParry?: () => void;
+  onSummonCry?: (spiritId: SpiritId, isEnemy: boolean, intensity: number) => void;
+  onRageStart?: (spiritId: SpiritId, isEnemy: boolean) => void;
+  onRageImpact?: (spiritId: SpiritId, hitCount: number) => void;
+  onKo?: () => void;
+  onCallout?: (kind: FightCalloutKind) => void;
+}
+
+interface MoveSpec {
+  duration: number;
+  hitStart: number; // normalized 0..1
+  hitEnd: number;
+  range: number;
+  damage: number;
+  height: HitHeight;
+  hitStun: number;
+  blockStun: number;
+  pushback: number;
+  knockY: number;
+  knockX: number;
+  hitStop: number;
+  heatGain: number;
+  guardDamage: number;
+  lungeVx: number;
+  isLauncher?: boolean;
+  isSweep?: boolean;
+  isSpirit?: boolean;
+  isRage?: boolean;
+  isAirSlam?: boolean;
+}
+
+const MOVE_SPECS: Partial<Record<FighterAction, MoveSpec>> = {
+  punch1: {
+    duration: 0.23,
+    hitStart: 0.24,
+    hitEnd: 0.62,
+    range: 2.2,
+    damage: 58,
+    height: 'high',
+    hitStun: 0.35,
+    blockStun: 0.16,
+    pushback: 0.85,
+    knockY: 0,
+    knockX: 0.8,
+    hitStop: 0.042,
+    heatGain: 8,
+    guardDamage: 8,
+    lungeVx: 3.1,
+  },
+  punch2: {
+    duration: 0.28,
+    hitStart: 0.26,
+    hitEnd: 0.64,
+    range: 2.4,
+    damage: 78,
+    height: 'mid',
+    hitStun: 0.44,
+    blockStun: 0.2,
+    pushback: 1.35,
+    knockY: 0,
+    knockX: 1.3,
+    hitStop: 0.055,
+    heatGain: 10,
+    guardDamage: 12,
+    lungeVx: 4.4,
+  },
+  punch3: {
+    duration: 0.43,
+    hitStart: 0.28,
+    hitEnd: 0.64,
+    range: 2.65,
+    damage: 132,
+    height: 'mid',
+    hitStun: 0.62,
+    blockStun: 0.28,
+    pushback: 3.0,
+    knockY: 8.8,
+    knockX: 5.8,
+    hitStop: 0.085,
+    heatGain: 14,
+    guardDamage: 18,
+    lungeVx: 5.8,
+    isLauncher: true,
+  },
+  uppercut: {
+    duration: 0.41,
+    hitStart: 0.22,
+    hitEnd: 0.58,
+    range: 2.4,
+    damage: 124,
+    height: 'mid',
+    hitStun: 0.68,
+    blockStun: 0.26,
+    pushback: 1.6,
+    knockY: 14.2,
+    knockX: 2.6,
+    hitStop: 0.085,
+    heatGain: 15,
+    guardDamage: 20,
+    lungeVx: 3.2,
+    isLauncher: true,
+  },
+  kick_high: {
+    duration: 0.35,
+    hitStart: 0.28,
+    hitEnd: 0.64,
+    range: 2.8,
+    damage: 108,
+    height: 'mid',
+    hitStun: 0.48,
+    blockStun: 0.24,
+    pushback: 2.3,
+    knockY: 3.4,
+    knockX: 4.5,
+    hitStop: 0.07,
+    heatGain: 12,
+    guardDamage: 16,
+    lungeVx: 5.0,
+  },
+  kick_low: {
+    duration: 0.37,
+    hitStart: 0.3,
+    hitEnd: 0.66,
+    range: 2.7,
+    damage: 94,
+    height: 'low',
+    hitStun: 0.58,
+    blockStun: 0.22,
+    pushback: 1.6,
+    knockY: 5.6,
+    knockX: 2.0,
+    hitStop: 0.07,
+    heatGain: 11,
+    guardDamage: 15,
+    lungeVx: 3.6,
+    isSweep: true,
+  },
+  kick_air: {
+    duration: 0.34,
+    hitStart: 0.14,
+    hitEnd: 0.85,
+    range: 2.75,
+    damage: 104,
+    height: 'high',
+    hitStun: 0.48,
+    blockStun: 0.22,
+    pushback: 2.0,
+    knockY: 3.2,
+    knockX: 3.6,
+    hitStop: 0.065,
+    heatGain: 12,
+    guardDamage: 15,
+    lungeVx: 5.2,
+  },
+  air_slam: {
+    duration: 0.36,
+    hitStart: 0.18,
+    hitEnd: 0.88,
+    range: 2.65,
+    damage: 118,
+    height: 'mid',
+    hitStun: 0.56,
+    blockStun: 0.24,
+    pushback: 2.2,
+    knockY: 7.4,
+    knockX: 2.4,
+    hitStop: 0.08,
+    heatGain: 14,
+    guardDamage: 20,
+    lungeVx: 3.8,
+    isAirSlam: true,
+  },
+  special1: {
+    duration: 0.52,
+    hitStart: 0.24,
+    hitEnd: 0.74,
+    range: 4.45,
+    damage: 156,
+    height: 'mid',
+    hitStun: 0.58,
+    blockStun: 0.28,
+    pushback: 3.6,
+    knockY: 5.2,
+    knockX: 5.4,
+    hitStop: 0.095,
+    heatGain: 18,
+    guardDamage: 24,
+    lungeVx: 7.8,
+    isSpirit: true,
+  },
+  special2: {
+    duration: 0.58,
+    hitStart: 0.26,
+    hitEnd: 0.7,
+    range: 3.7,
+    damage: 172,
+    height: 'mid',
+    hitStun: 0.72,
+    blockStun: 0.32,
+    pushback: 2.6,
+    knockY: 15.2,
+    knockX: 4.2,
+    hitStop: 0.11,
+    heatGain: 20,
+    guardDamage: 34,
+    lungeVx: 8.8,
+    isLauncher: true,
+    isSpirit: true,
+  },
+  rage_art: {
+    duration: 1.46,
+    hitStart: 0.48,
+    hitEnd: 0.8,
+    range: 5.5,
+    damage: 345,
+    height: 'mid',
+    hitStun: 0.92,
+    blockStun: 0.42,
+    pushback: 5.8,
+    knockY: 11.4,
+    knockX: 11.2,
+    hitStop: 0.18,
+    heatGain: 0,
+    guardDamage: 52,
+    lungeVx: 10.8,
+    isLauncher: true,
+    isSpirit: true,
+    isRage: true,
+  },
+};
+
+export class FighterSimEngine {
+  public state: FightSnapshot;
+  private idCounter = 1;
+  private aiThinkTimer = 0;
+  private aiAction: FighterInput = { moveX: 0, moveY: 0 };
+  private phaseTimer = 0;
+  private hooks: FighterAudioHook;
+  private p1BaseLevel: number;
+
+  constructor(
+    mode: GameMode,
+    p1Config: {
+      name: string;
+      spiritId: SpiritId;
+      skinId: string;
+      spiritLevel: number;
+      useLatestSkill: boolean;
+    },
+    p2SpiritOverride?: SpiritId,
+    hooks: FighterAudioHook = {},
+  ) {
+    this.hooks = hooks;
+    this.p1BaseLevel = p1Config.spiritLevel;
+
+    const rivals = SPIRIT_LIST.map((sp) => sp.id).filter((id) => id !== p1Config.spiritId);
+    const p2SpiritId =
+      p2SpiritOverride ||
+      (mode === 'arcade' ? rivals[0] : rivals[Math.floor(Math.random() * rivals.length)]) ||
+      'bayang';
+    const p2Def = SPIRITS[p2SpiritId];
+    const p2Skin =
+      p2Def.skins[mode === 'ranked' ? Math.min(1, p2Def.skins.length - 1) : 0] || p2Def.skins[0];
+    const p2Level =
+      mode === 'ranked'
+        ? Math.min(10, Math.max(2, p1Config.spiritLevel + 1))
+        : mode === 'arcade'
+          ? Math.max(1, Math.min(10, p1Config.spiritLevel))
+          : mode === 'classic'
+            ? Math.max(1, p1Config.spiritLevel)
+            : 1;
+
+    const p1 = this.createFighter(
+      'p1',
+      p1Config.name,
+      p1Config.spiritId,
+      p1Config.skinId,
+      p1Config.spiritLevel,
+      p1Config.useLatestSkill,
+      true,
+      -3.2,
+      1,
+      1.0,
+    );
+    const p2 = this.createFighter(
+      'p2',
+      mode === 'arcade' ? `${p2Def.fighterName} (#1)` : p2Def.fighterName,
+      p2SpiritId,
+      p2Skin.id,
+      p2Level,
+      mode === 'ranked',
+      false,
+      3.2,
+      -1,
+      1.0,
+    );
+
+    const maxRoundsToWin = mode === 'arcade' ? 3 : 2;
+    this.state = {
+      mode,
+      phase: 'intro',
+      round: 1,
+      maxRoundsToWin,
+      stageNumber: 1,
+      opponentsDefeated: 0,
+      enemyPowerScale: 1.0,
+      nextChallengerBanner: null,
+      roundTimer: ROUND_SECONDS,
+      elapsedSec: 0,
+      hitStopTimer: 0,
+      cameraZoom: 0,
+      cameraFocusSide: null,
+      cinematicTimer: 0,
+      cinematicBanner: null,
+      slowMoScale: 1,
+      winner: null,
+      p1,
+      p2,
+      callouts: [],
+      impacts: [],
+      projectiles: [],
+      trainingAutoDummy: mode !== 'training',
+      p1Stats: {
+        hitsLanded: 0,
+        maxCombo: 0,
+        rageUsed: 0,
+        parries: 0,
+        kos: 0,
+        damageDealt: 0,
+      },
+    };
+    this.phaseTimer = 1.65;
+    this.pushCallout(
+      'round',
+      'RONDE 1',
+      mode === 'arcade' ? 'ONE BY ONE · LAWAN #1' : 'BERSEDIA',
+      undefined,
+      1.35,
+    );
+  }
+
+  private createFighter(
+    id: 'p1' | 'p2',
+    name: string,
+    spiritId: SpiritId,
+    skinId: string,
+    spiritLevel: number,
+    useLatestSkill: boolean,
+    isPlayer: boolean,
+    x: number,
+    facing: 1 | -1,
+    powerScale = 1.0,
+  ): FighterSimEntity {
+    const def = SPIRITS[spiritId];
+    const lvlScale = 1 + (Math.max(1, spiritLevel) - 1) * 0.045;
+    const maxHp = Math.round((950 + def.baseStats.hp * 0.14) * lvlScale * powerScale);
+    return {
+      id,
+      name,
+      spiritId,
+      skinId,
+      spiritLevel,
+      useLatestSkill,
+      isPlayer,
+      x,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      facing,
+      hp: maxHp,
+      maxHp,
+      whiteHp: maxHp,
+      heat: 35,
+      roundsWon: 0,
+      atkScale: powerScale,
+      speedScale: isPlayer ? 1.05 : Math.min(1.28, 0.96 + (powerScale - 1) * 0.25),
+      action: 'idle',
+      actionTimer: 0,
+      actionDuration: 0,
+      hitDone: false,
+      hitStunTimer: 0,
+      blockStunTimer: 0,
+      invulnTimer: 0,
+      parryWindow: 0,
+      airJumpsLeft: 1,
+      airDashUsed: false,
+      comboBuffer: null,
+      comboBufferTimer: 0,
+      comboHits: 0,
+      comboDamage: 0,
+      comboResetTimer: 0,
+      juggleCount: 0,
+      hitFlash: 0,
+      guardHealth: 100,
+      standTimer: 0,
+      standSlot: 0,
+      standShout: '',
+      standOffsetX: 0,
+      cooldowns: [0, 0, 0],
+      maxCooldowns: [2.3, 3.8, 5.5],
+      specialCharges: 3,
+      maxSpecialCharges: 3,
+      pendingSpecial: null,
+    };
+  }
+
+  private resetPositionsForRound(): void {
+    const resetOne = (f: FighterSimEntity, x: number, facing: 1 | -1) => {
+      f.x = x;
+      f.y = 0;
+      f.vx = 0;
+      f.vy = 0;
+      f.facing = facing;
+      f.hp = f.maxHp;
+      f.whiteHp = f.maxHp;
+      f.heat = Math.max(35, f.heat * 0.5);
+      f.action = 'idle';
+      f.actionTimer = 0;
+      f.actionDuration = 0;
+      f.hitDone = false;
+      f.hitStunTimer = 0;
+      f.blockStunTimer = 0;
+      f.invulnTimer = 0;
+      f.parryWindow = 0;
+      f.airJumpsLeft = 1;
+      f.airDashUsed = false;
+      f.comboBuffer = null;
+      f.comboBufferTimer = 0;
+      f.comboHits = 0;
+      f.comboDamage = 0;
+      f.comboResetTimer = 0;
+      f.juggleCount = 0;
+      f.hitFlash = 0;
+      f.guardHealth = 100;
+      f.standTimer = 0;
+      f.standSlot = 0;
+      f.cooldowns = [0, 0, 0];
+      f.specialCharges = f.maxSpecialCharges;
+      f.pendingSpecial = null;
+    };
+    resetOne(this.state.p1, -3.2, 1);
+    resetOne(this.state.p2, 3.2, -1);
+    this.state.roundTimer = ROUND_SECONDS;
+    this.state.projectiles = [];
+    this.state.impacts = [];
+    this.state.cinematicBanner = null;
+    this.state.cinematicTimer = 0;
+    this.state.cameraZoom = 0;
+    this.state.cameraFocusSide = null;
+    this.state.slowMoScale = 1;
+  }
+
+  private advanceToNextChallenger(): void {
+    const s = this.state;
+    s.opponentsDefeated += 1;
+    s.stageNumber += 1;
+    s.enemyPowerScale = Number((1 + (s.stageNumber - 1) * 0.22).toFixed(2));
+
+    const candidates = SPIRIT_LIST.map((sp) => sp.id).filter((id) => id !== s.p2.spiritId);
+    const nextSpiritId =
+      candidates[(s.stageNumber - 1) % candidates.length] || SPIRIT_LIST[0].id;
+    const def = SPIRITS[nextSpiritId];
+    const nextLevel = Math.min(10, Math.max(1, this.p1BaseLevel + Math.floor((s.stageNumber - 1) * 1.4)));
+    const skinIdx = Math.min(def.skins.length - 1, Math.floor((s.stageNumber - 1) / 2));
+    const skin = def.skins[skinIdx] || def.skins[0];
+    const challengerTitle =
+      s.stageNumber >= 6
+        ? `${def.fighterName} Bayangan (#${s.stageNumber})`
+        : `${def.fighterName} (#${s.stageNumber})`;
+
+    s.p1.roundsWon = 0;
+    s.p2 = this.createFighter(
+      'p2',
+      challengerTitle,
+      nextSpiritId,
+      skin.id,
+      nextLevel,
+      s.stageNumber >= 2,
+      false,
+      3.2,
+      -1,
+      s.enemyPowerScale,
+    );
+    s.round = 1;
+    this.resetPositionsForRound();
+    s.nextChallengerBanner = {
+      stageNumber: s.stageNumber,
+      spiritId: nextSpiritId,
+      challengerName: challengerTitle,
+      spiritLevel: nextLevel,
+      powerScale: s.enemyPowerScale,
+    };
+    s.phase = 'next_challenger';
+    this.phaseTimer = 2.55;
+    this.pushCallout(
+      'next_challenger',
+      `LAWAN BARU #${s.stageNumber}`,
+      `${def.name} · KUASA ×${s.enemyPowerScale.toFixed(2)}`,
+      'p2',
+      2.3,
+    );
+    this.hooks.onSummonCry?.(nextSpiritId, true, 1.0);
+  }
+
+  public setTrainingAutoDummy(active: boolean): void {
+    this.state.trainingAutoDummy = active;
+  }
+
+  public fillBothHeat(): void {
+    this.state.p1.heat = 100;
+    this.state.p2.heat = 100;
+    this.state.p1.cooldowns = [0, 0, 0];
+    this.state.p2.cooldowns = [0, 0, 0];
+    this.state.p1.specialCharges = this.state.p1.maxSpecialCharges;
+    this.state.p2.specialCharges = this.state.p2.maxSpecialCharges;
+  }
+
+  public healBoth(): void {
+    this.state.p1.hp = this.state.p1.maxHp;
+    this.state.p1.whiteHp = this.state.p1.maxHp;
+    this.state.p2.hp = this.state.p2.maxHp;
+    this.state.p2.whiteHp = this.state.p2.maxHp;
+  }
+
+  private pushCallout(
+    kind: FightCalloutKind,
+    title: string,
+    subtitle?: string,
+    side?: 'p1' | 'p2',
+    duration = 1.25,
+  ): void {
+    this.state.callouts.push({
+      id: this.idCounter++,
+      kind,
+      title,
+      subtitle,
+      side,
+      age: 0,
+      duration,
+    });
+    if (this.state.callouts.length > 4) this.state.callouts.shift();
+    this.hooks.onCallout?.(kind);
+  }
+
+  private pushImpact(
+    x: number,
+    y: number,
+    color: string,
+    kind: FightImpactEvent['kind'],
+    dir: 1 | -1,
+    spiritId: SpiritId,
+    duration = 0.42,
+  ): void {
+    this.state.impacts.push({
+      id: this.idCounter++,
+      x,
+      y,
+      color,
+      kind,
+      dir,
+      spiritId,
+      age: 0,
+      duration,
+    });
+    if (this.state.impacts.length > 22) this.state.impacts.shift();
+  }
+
+  public canRageArt(f: FighterSimEntity): boolean {
+    return (f.heat >= 100 || f.hp / f.maxHp <= 0.34) && f.cooldowns[2] <= 0;
+  }
+
+  public step(rawDt: number, p1Input: FighterInput): void {
+    const dt = Math.min(0.05, Math.max(0.001, rawDt));
+    const s = this.state;
+
+    for (let i = s.callouts.length - 1; i >= 0; i--) {
+      s.callouts[i].age += dt;
+      if (s.callouts[i].age >= s.callouts[i].duration) s.callouts.splice(i, 1);
+    }
+    for (let i = s.impacts.length - 1; i >= 0; i--) {
+      s.impacts[i].age += dt;
+      if (s.impacts[i].age >= s.impacts[i].duration) s.impacts.splice(i, 1);
+    }
+
+    if (s.hitStopTimer > 0) {
+      s.hitStopTimer = Math.max(0, s.hitStopTimer - dt);
+      s.p1.hitFlash = Math.max(0, s.p1.hitFlash - dt * 3.5);
+      s.p2.hitFlash = Math.max(0, s.p2.hitFlash - dt * 3.5);
+      return;
+    }
+
+    if (s.cinematicTimer > 0) {
+      s.cinematicTimer = Math.max(0, s.cinematicTimer - dt);
+      if (s.cinematicTimer <= 0) {
+        s.cinematicBanner = null;
+      }
+      if (s.cameraFocusSide === 'p1') s.p1.standTimer = Math.max(s.p1.standTimer, 1.6);
+      if (s.cameraFocusSide === 'p2') s.p2.standTimer = Math.max(s.p2.standTimer, 1.6);
+      return;
+    }
+
+    const effDt = dt * s.slowMoScale;
+    s.elapsedSec += dt;
+    s.cameraZoom = Math.max(0, s.cameraZoom - dt * 2.4);
+    if (s.cameraZoom <= 0.02) s.cameraFocusSide = null;
+
+    if (s.phase === 'next_challenger') {
+      this.phaseTimer -= dt;
+      this.decayWhiteBars(dt * 2);
+      if (this.phaseTimer <= 0) {
+        s.nextChallengerBanner = null;
+        s.phase = 'intro';
+        this.phaseTimer = 1.55;
+        this.pushCallout(
+          'round',
+          'RONDE 1',
+          `LAWAN #${s.stageNumber} · KUASA ×${s.enemyPowerScale.toFixed(2)}`,
+          undefined,
+          1.3,
+        );
+      }
+      return;
+    }
+
+    if (s.phase === 'intro') {
+      this.phaseTimer -= dt;
+      this.decayWhiteBars(dt);
+      if (this.phaseTimer <= 0.55 && !s.callouts.some((c) => c.kind === 'fight')) {
+        this.pushCallout('fight', 'LAWAN!', `RONDE ${s.round}`, undefined, 0.9);
+      }
+      if (this.phaseTimer <= 0) {
+        s.phase = 'fight';
+      }
+      return;
+    }
+
+    if (s.phase === 'ko_slowmo') {
+      this.phaseTimer -= dt;
+      s.slowMoScale = 0.28;
+      this.updatePhysics(s.p1, effDt);
+      this.updatePhysics(s.p2, effDt);
+      this.decayWhiteBars(dt * 1.4);
+      if (this.phaseTimer <= 0) {
+        s.slowMoScale = 1;
+        this.finishRound();
+      }
+      return;
+    }
+
+    if (s.phase === 'round_over') {
+      this.phaseTimer -= dt;
+      this.updatePhysics(s.p1, dt);
+      this.updatePhysics(s.p2, dt);
+      this.decayWhiteBars(dt * 2.2);
+      if (this.phaseTimer <= 0) {
+        if (s.mode === 'arcade' && s.p1.roundsWon >= s.maxRoundsToWin) {
+          this.advanceToNextChallenger();
+        } else if (s.p1.roundsWon >= s.maxRoundsToWin || s.p2.roundsWon >= s.maxRoundsToWin) {
+          s.phase = 'match_over';
+          s.winner = s.p1.roundsWon >= s.maxRoundsToWin ? 'p1' : 'p2';
+        } else {
+          s.round += 1;
+          this.resetPositionsForRound();
+          s.phase = 'intro';
+          this.phaseTimer = 1.65;
+          const isFinal = s.round >= s.maxRoundsToWin * 2 - 1;
+          const label = isFinal ? 'RONDE PENENTU' : `RONDE ${s.round}`;
+          this.pushCallout('round', label, 'BERSEDIA', undefined, 1.35);
+        }
+      }
+      return;
+    }
+
+    if (s.phase === 'match_over') {
+      this.updatePhysics(s.p1, dt);
+      this.updatePhysics(s.p2, dt);
+      this.decayWhiteBars(dt * 2);
+      return;
+    }
+
+    if (s.mode !== 'training') {
+      s.roundTimer = Math.max(0, s.roundTimer - effDt);
+      if (s.roundTimer <= 0) {
+        this.pushCallout('time_over', 'MASA TAMAT!', undefined, undefined, 1.6);
+        this.finishRoundByTimeout();
+        return;
+      }
+    } else if (s.p2.action === 'idle' && s.p2.hp < s.p2.maxHp && !s.trainingAutoDummy) {
+      s.p2.hp = Math.min(s.p2.maxHp, s.p2.hp + 180 * dt);
+      s.p2.whiteHp = s.p2.hp;
+    }
+
+    this.updateFacing(s.p1, s.p2);
+    this.updateFacing(s.p2, s.p1);
+
+    const p2Input = this.computeAiInput(effDt);
+
+    this.stepFighter(s.p1, s.p2, p1Input, effDt);
+    this.stepFighter(s.p2, s.p1, p2Input, effDt);
+
+    this.resolveSeparation(s.p1, s.p2);
+
+    this.resolveAttackHit(s.p1, s.p2);
+    this.resolveAttackHit(s.p2, s.p1);
+
+    this.updateProjectiles(effDt);
+    this.decayWhiteBars(dt);
+
+    if (s.p1.hp <= 0 || s.p2.hp <= 0) {
+      if (s.mode === 'training') {
+        if (s.p2.hp <= 0) s.p2.hp = s.p2.maxHp;
+        if (s.p1.hp <= 0) s.p1.hp = s.p1.maxHp;
+      } else {
+        this.triggerKo();
+      }
+    }
+  }
+
+  private decayWhiteBars(dt: number): void {
+    [this.state.p1, this.state.p2].forEach((f) => {
+      if (f.whiteHp > f.hp) {
+        const drop = Math.max(120, (f.whiteHp - f.hp) * 4.4) * dt;
+        f.whiteHp = Math.max(f.hp, f.whiteHp - drop);
+      } else {
+        f.whiteHp = f.hp;
+      }
+    });
+  }
+
+  private updateFacing(f: FighterSimEntity, opp: FighterSimEntity): void {
+    const canTurn =
+      f.y <= 0.12 &&
+      (f.action === 'idle' ||
+        f.action === 'walk_fwd' ||
+        f.action === 'walk_back' ||
+        f.action === 'crouch' ||
+        f.action === 'block' ||
+        f.action === 'crouch_block' ||
+        f.action === 'special_brace' ||
+        f.action === 'jump');
+    if (canTurn && Math.abs(opp.x - f.x) > 0.12) {
+      f.facing = opp.x >= f.x ? 1 : -1;
+    }
+  }
+
+  public canUseSpecial(f: FighterSimEntity, slot: 1 | 2): boolean {
+    return f.cooldowns[slot - 1] <= 0 && (this.state.mode === 'training' || f.specialCharges > 0);
+  }
+
+  private computeAiInput(dt: number): FighterInput {
+    const s = this.state;
+    if (s.mode === 'training' && !s.trainingAutoDummy) {
+      return { moveX: 0, moveY: 0 };
+    }
+    this.aiThinkTimer -= dt;
+    if (this.aiThinkTimer > 0) return this.aiAction;
+
+    const p2 = s.p2;
+    const p1 = s.p1;
+    const dist = Math.abs(p1.x - p2.x);
+    const stageBoost = s.mode === 'arcade' ? (s.stageNumber - 1) * 0.095 : 0;
+    const isRush = p2.spiritId === 'bayang' || p2.spiritId === 'guruh';
+    const isZoner = p2.spiritId === 'bara' || p2.spiritId === 'panah';
+    const isTank = p2.spiritId === 'benteng';
+
+    const aggr = Math.min(
+      0.95,
+      (s.mode === 'ranked' ? 0.78 : s.mode === 'arcade' ? 0.56 + stageBoost : s.mode === 'classic' ? 0.54 : 0.42) +
+        (isRush ? 0.08 : 0),
+    );
+    const blockProb = Math.min(
+      0.78,
+      (s.mode === 'ranked' ? 0.56 : s.mode === 'arcade' ? 0.34 + stageBoost * 0.85 : 0.34) +
+        (isTank ? 0.14 : 0),
+    );
+    const dirToPlayer = p1.x >= p2.x ? 1 : -1;
+
+    const minThink = Math.max(0.085, (s.mode === 'ranked' ? 0.15 : 0.23 - stageBoost * 0.22));
+    this.aiThinkTimer = minThink + Math.random() * Math.max(0.07, 0.18 - stageBoost * 0.12);
+    const cmd: FighterInput = { moveX: 0, moveY: 0 };
+
+    // Air tech flip out of juggles at higher tiers
+    if (p2.action === 'launched' && p2.y > 0.4 && p2.vy < 1 && p2.juggleCount >= 1 && Math.random() < 0.35 + stageBoost) {
+      cmd.dash = 'back';
+      cmd.moveY = 1;
+      this.aiAction = cmd;
+      return cmd;
+    }
+
+    const p1Attacking = Boolean(MOVE_SPECS[p1.action]);
+    if (p1Attacking && dist < 4.5 && Math.random() < blockProb) {
+      if (Math.random() < (p2.spiritId === 'bayang' ? 0.45 : 0.26) && dist < 3.0) {
+        cmd.dash = p2.spiritId === 'bayang' && Math.random() < 0.55 ? 'fwd' : 'back';
+      } else {
+        cmd.block = true;
+        cmd.moveX = -dirToPlayer * 0.4;
+      }
+      this.aiAction = cmd;
+      return cmd;
+    }
+
+    if (this.canRageArt(p2) && dist < 4.8 && Math.random() < (s.mode === 'ranked' || s.stageNumber >= 3 ? 0.38 : 0.2)) {
+      cmd.rageArt = true;
+      this.aiAction = cmd;
+      return cmd;
+    }
+
+    if (dist < 2.65) {
+      const r = Math.random();
+      if (p1.y > 1.0 && r < 0.6) {
+        cmd.kick = true; // Anti-air
+      } else if (r < aggr * 0.44) {
+        cmd.punch = true;
+        if (isTank && Math.random() < 0.4) cmd.moveY = -1; // Uppercut launcher
+      } else if (r < aggr * 0.72) {
+        cmd.kick = true;
+        if (Math.random() < (p2.spiritId === 'bayang' ? 0.58 : 0.35)) cmd.moveY = -1;
+      } else if (r < aggr * 0.88 && this.canUseSpecial(p2, 1)) {
+        cmd.special1 = true;
+      } else if (r < aggr * 0.98 && this.canUseSpecial(p2, 2)) {
+        cmd.special2 = true;
+      } else {
+        cmd.block = true;
+      }
+    } else if (dist < 5.2) {
+      const r = Math.random();
+      if (r < (isZoner ? 0.38 : 0.22) && this.canUseSpecial(p2, 1)) cmd.special1 = true;
+      else if (r < 0.42 && this.canUseSpecial(p2, 2)) cmd.special2 = true;
+      else if (r < 0.54 && p2.y <= 0.05) {
+        cmd.moveX = dirToPlayer;
+        cmd.moveY = 1;
+      } else {
+        cmd.moveX = isZoner && Math.random() < 0.25 ? -dirToPlayer : dirToPlayer;
+        if (Math.random() < (isRush ? 0.45 : 0.24)) cmd.dash = 'fwd';
+      }
+    } else {
+      cmd.moveX = dirToPlayer;
+      if (Math.random() < (isRush ? 0.48 : 0.3)) cmd.dash = 'fwd';
+    }
+
+    this.aiAction = cmd;
+    return cmd;
+  }
+
+  private isBusyAttack(action: FighterAction): boolean {
+    return Boolean(MOVE_SPECS[action]);
+  }
+
+  private canCancelIntoCombo(f: FighterSimEntity): boolean {
+    if (!this.isBusyAttack(f.action)) return false;
+    const progress = f.actionTimer / Math.max(0.01, f.actionDuration);
+    return progress >= 0.36;
+  }
+
+  private resolveDashDir(f: FighterSimEntity, input: FighterInput): 'fwd' | 'back' | null {
+    if (!input.dash) return null;
+    if (input.dash === 'auto') {
+      if (Math.abs(input.moveX) > 0.25) {
+        return input.moveX * f.facing > 0 ? 'fwd' : 'back';
+      }
+      return 'back';
+    }
+    return input.dash;
+  }
+
+  private triggerDash(f: FighterSimEntity, dir: 'fwd' | 'back'): void {
+    f.action = dir === 'fwd' ? 'dash_fwd' : 'dash_back';
+    f.actionTimer = 0;
+    f.actionDuration = 0.18;
+    f.vx = f.facing * (dir === 'fwd' ? 14.2 : -12.6) * f.speedScale;
+    if (f.y > 0.1) {
+      f.vy = Math.max(f.vy, 3.2);
+      f.airDashUsed = true;
+    }
+    f.invulnTimer = dir === 'back' ? 0.17 : 0.1;
+    const sp = SPIRITS[f.spiritId];
+    const skin = sp.skins.find((k) => k.id === f.skinId) || sp.skins[0];
+    this.pushImpact(f.x, Math.max(0.35, f.y + 0.5), skin.auraHex, 'dash', f.facing, f.spiritId, 0.24);
+  }
+
+  private startSpecialReady(
+    f: FighterSimEntity,
+    opp: FighterSimEntity,
+    specialAction: 'special1' | 'special2',
+  ): void {
+    const slot: 1 | 2 = specialAction === 'special1' ? 1 : 2;
+    if (!this.canUseSpecial(f, slot)) return;
+    if (this.state.mode !== 'training') {
+      f.specialCharges = Math.max(0, f.specialCharges - 1);
+    }
+
+    const sp = SPIRITS[f.spiritId];
+    const skill = sp.skills[slot - 1] || sp.skills[0];
+    const skin = sp.skins.find((k) => k.id === f.skinId) || sp.skins[0];
+
+    f.action = 'special_ready';
+    f.actionTimer = 0;
+    f.actionDuration = 0.38;
+    f.hitDone = false;
+    f.pendingSpecial = specialAction;
+    f.vx *= 0.25;
+    f.standTimer = 1.6;
+    f.standSlot = slot;
+    f.standShout = skill.standShout;
+    f.standOffsetX = -f.facing * 1.35;
+
+    this.state.cameraZoom = 0.46;
+    this.state.cameraFocusSide = f.id;
+    this.pushImpact(f.x, Math.max(1.0, f.y + 1.15), skin.auraHex, 'spirit', f.facing, f.spiritId, 0.38);
+    this.hooks.onSummonCry?.(f.spiritId, !f.isPlayer, 0.96);
+    this.pushCallout(
+      'special_ready',
+      f.isPlayer ? 'SERUAN SPECIAL!' : 'AWAS! LAWAN SEDIA!',
+      this.state.mode === 'training' ? skill.name : `${skill.name} · Baki ${f.specialCharges}/3`,
+      f.id,
+      0.85,
+    );
+
+    // Opponent strikes a stylish defensive/combat brace stance reacting to the incoming Special Move!
+    const oppCanBrace =
+      opp.y <= 0.1 &&
+      opp.hitStunTimer <= 0 &&
+      opp.blockStunTimer <= 0 &&
+      !this.isBusyAttack(opp.action) &&
+      opp.action !== 'knockdown' &&
+      opp.action !== 'ko' &&
+      opp.action !== 'launched' &&
+      opp.action !== 'wall_splat';
+    if (oppCanBrace) {
+      opp.action = 'special_brace';
+      opp.actionTimer = 0;
+      opp.actionDuration = 0.4;
+      opp.vx *= 0.2;
+      opp.facing = f.x >= opp.x ? 1 : -1;
+    }
+  }
+
+  private startAction(f: FighterSimEntity, action: FighterAction, spiritSlot?: 1 | 2 | 3): void {
+    const spec = MOVE_SPECS[action];
+    f.action = action;
+    f.actionTimer = 0;
+    f.actionDuration = (spec?.duration ?? 0.35) / Math.max(0.9, Math.min(1.18, f.speedScale));
+    f.hitDone = false;
+
+    if (spec?.lungeVx) {
+      f.vx = f.facing * spec.lungeVx * f.speedScale;
+    }
+    if (spec?.isAirSlam && f.y > 0.1) {
+      f.vy = Math.min(f.vy, -8.5);
+    }
+
+    if (spiritSlot) {
+      const sp = SPIRITS[f.spiritId];
+      const skill =
+        spiritSlot === 3 && f.useLatestSkill ? sp.latestSkill : sp.skills[spiritSlot - 1] || sp.skills[0];
+      f.standTimer = spiritSlot === 3 ? 1.85 : 1.15;
+      f.standSlot = spiritSlot;
+      f.standShout = skill.standShout;
+      f.standOffsetX = f.facing * (spiritSlot === 3 ? -1.45 : 1.35);
+
+      if (spiritSlot === 1) {
+        f.cooldowns[0] = f.maxCooldowns[0];
+        if (f.spiritId === 'bara' || f.spiritId === 'panah') {
+          this.state.projectiles.push({
+            id: this.idCounter++,
+            owner: f.id,
+            x: f.x + f.facing * 0.95,
+            y: Math.max(1.2, f.y + 1.25),
+            vx: f.facing * (f.spiritId === 'panah' ? 18.5 : 14.2),
+            damage: Math.round(135 * f.atkScale),
+            color: skill.auraHex,
+            spiritId: f.spiritId,
+            life: 1.15,
+            hit: false,
+          });
+        }
+      } else if (spiritSlot === 2) {
+        f.cooldowns[1] = f.maxCooldowns[1];
+      } else if (spiritSlot === 3) {
+        f.cooldowns[2] = f.maxCooldowns[2];
+        f.heat = Math.max(0, f.heat - 100);
+        if (f.isPlayer) this.state.p1Stats.rageUsed += 1;
+        this.state.cinematicTimer = 0.62;
+        this.state.cameraZoom = 1.0;
+        this.state.cameraFocusSide = f.id;
+        this.state.cinematicBanner = {
+          side: f.id,
+          fighterName: f.name,
+          spiritId: f.spiritId,
+          moveName: skill.name,
+          shout: skill.standShout,
+        };
+        this.hooks.onRageStart?.(f.spiritId, !f.isPlayer);
+        this.pushCallout('rage_art', 'RAGE ART!', skill.standShout, f.id, 1.4);
+      }
+    }
+  }
+
+  private stepFighter(f: FighterSimEntity, opp: FighterSimEntity, input: FighterInput, dt: number): void {
+    f.hitFlash = Math.max(0, f.hitFlash - dt * 4.5);
+    f.invulnTimer = Math.max(0, f.invulnTimer - dt);
+    f.parryWindow = Math.max(0, f.parryWindow - dt);
+    f.standTimer = Math.max(0, f.standTimer - dt);
+    f.guardHealth = Math.min(100, f.guardHealth + (f.action === 'block' || f.action === 'crouch_block' ? 0 : 12 * dt));
+    for (let i = 0; i < 3; i++) {
+      f.cooldowns[i] = Math.max(0, f.cooldowns[i] - dt);
+    }
+
+    if (f.comboResetTimer > 0) {
+      f.comboResetTimer -= dt;
+      if (f.comboResetTimer <= 0) {
+        f.comboHits = 0;
+        f.comboDamage = 0;
+      }
+    }
+    if (f.comboBufferTimer > 0) {
+      f.comboBufferTimer -= dt;
+      if (f.comboBufferTimer <= 0) f.comboBuffer = null;
+    }
+
+    // Buffer attack & dash inputs smoothly
+    if (input.punch) {
+      f.comboBuffer = 'punch';
+      f.comboBufferTimer = 0.28;
+    } else if (input.kick) {
+      f.comboBuffer = 'kick';
+      f.comboBufferTimer = 0.28;
+    } else if (input.special1) {
+      f.comboBuffer = 'special1';
+      f.comboBufferTimer = 0.28;
+    } else if (input.special2) {
+      f.comboBuffer = 'special2';
+      f.comboBufferTimer = 0.28;
+    } else if (input.dash) {
+      f.comboBuffer = 'dash';
+      f.comboBufferTimer = 0.24;
+    }
+
+    if (f.hp / f.maxHp < 0.45) {
+      f.heat = Math.min(100, f.heat + 6.5 * dt);
+    }
+
+    if (f.action === 'ko') {
+      this.updatePhysics(f, dt);
+      return;
+    }
+
+    if (f.action === 'launched') {
+      this.updatePhysics(f, dt);
+      // Flexible Air-Recovery / Tech Flip out of juggles!
+      if (f.y > 0.35 && f.vy < 1.5 && f.juggleCount >= 1 && (input.moveY > 0.65 || input.dash)) {
+        f.action = 'jump';
+        f.vy = 9.8;
+        f.vx = (Math.abs(input.moveX) > 0.2 ? Math.sign(input.moveX) : -f.facing) * 6.8;
+        f.invulnTimer = 0.28;
+        f.juggleCount = 0;
+        this.pushImpact(f.x, f.y + 0.9, '#38bdf8', 'dash', f.facing, f.spiritId, 0.28);
+        return;
+      }
+      if (Math.abs(f.x) >= STAGE_HALF_X - 0.1 && Math.abs(f.vx) > 2.2) {
+        f.action = 'wall_splat';
+        f.actionTimer = 0;
+        f.actionDuration = 0.46;
+        f.vx = -Math.sign(f.x) * 2.2;
+        f.vy = 4.2;
+        this.state.hitStopTimer = 0.095;
+        this.state.cameraZoom = 0.55;
+        this.state.cameraFocusSide = f.id;
+        this.pushImpact(f.x, Math.max(1.2, f.y + 1.0), '#ef4444', 'wall', f.facing, opp.spiritId, 0.5);
+        this.pushCallout('wall_splat', 'HANCUR DINDING!', 'WALL SPLAT', opp.id, 0.95);
+        this.hooks.onHit?.('wall', opp.spiritId);
+      } else if (f.y <= 0.01 && f.vy <= 0) {
+        f.y = 0;
+        f.vy = 0;
+        f.vx *= 0.25;
+        f.action = 'knockdown';
+        f.actionTimer = 0;
+        f.actionDuration = 0.54;
+        f.juggleCount = 0;
+      }
+      return;
+    }
+
+    if (f.action === 'wall_splat') {
+      f.actionTimer += dt;
+      this.updatePhysics(f, dt);
+      if (f.actionTimer >= f.actionDuration || (f.y <= 0.01 && f.vy <= 0)) {
+        f.action = 'knockdown';
+        f.actionTimer = 0;
+        f.actionDuration = 0.52;
+      }
+      return;
+    }
+
+    if (f.action === 'knockdown') {
+      f.actionTimer += dt;
+      f.vx *= 0.85;
+      if (f.actionTimer >= f.actionDuration) {
+        f.action = 'wakeup';
+        f.actionTimer = 0;
+        f.actionDuration = 0.22;
+        f.invulnTimer = 0.3;
+      }
+      this.updatePhysics(f, dt);
+      return;
+    }
+
+    if (f.action === 'wakeup') {
+      f.actionTimer += dt;
+      if (f.actionTimer >= f.actionDuration) {
+        f.action = 'idle';
+      }
+      this.updatePhysics(f, dt);
+      return;
+    }
+
+    if (f.hitStunTimer > 0) {
+      f.hitStunTimer -= dt;
+      f.vx *= Math.pow(0.06, dt);
+      this.updatePhysics(f, dt);
+      if (f.hitStunTimer <= 0) f.action = 'idle';
+      return;
+    }
+
+    if (f.blockStunTimer > 0) {
+      f.blockStunTimer -= dt;
+      f.vx *= Math.pow(0.06, dt);
+      this.updatePhysics(f, dt);
+      if (f.blockStunTimer <= 0) {
+        f.action = input.block ? (input.moveY < -0.45 ? 'crouch_block' : 'block') : 'idle';
+      }
+      return;
+    }
+
+    if (f.action === 'parry_flash') {
+      f.actionTimer += dt;
+      if (f.actionTimer >= f.actionDuration) f.action = 'idle';
+      this.updatePhysics(f, dt);
+      return;
+    }
+
+    // Stylish Special Move wind-up stance -> automatically unleashes Special 1 or Special 2!
+    if (f.action === 'special_ready') {
+      f.actionTimer += dt;
+      f.vx *= Math.pow(0.06, dt);
+      this.updatePhysics(f, dt);
+      if (f.actionTimer >= f.actionDuration) {
+        const nextAct = f.pendingSpecial || 'special1';
+        f.pendingSpecial = null;
+        this.startAction(f, nextAct, nextAct === 'special2' ? 2 : 1);
+      }
+      return;
+    }
+
+    // Flexible Free-Flow Combo, Dash Cancel, Guard Cancel, Jump Cancel & Rage Cancel
+    if (this.isBusyAttack(f.action)) {
+      f.actionTimer += dt;
+      f.vx *= Math.pow(0.14, dt);
+
+      const progress = f.actionTimer / Math.max(0.01, f.actionDuration);
+
+      // Instant Rage Art cancel anytime during hit confirm
+      if (input.rageArt && this.canRageArt(f) && progress >= 0.3 && f.action !== 'rage_art') {
+        this.startAction(f, 'rage_art', 3);
+        this.updatePhysics(f, dt);
+        return;
+      }
+
+      // Guard cancel out of recovery frames
+      if (input.block && progress >= 0.54 && f.action !== 'rage_art') {
+        f.parryWindow = 0.22;
+        f.action = input.moveY < -0.45 ? 'crouch_block' : 'block';
+        f.vx = 0;
+        this.updatePhysics(f, dt);
+        return;
+      }
+
+      // Dash cancel to chase juggle or evade cleanly!
+      if ((input.dash || f.comboBuffer === 'dash') && progress >= 0.42 && f.action !== 'rage_art') {
+        f.comboBuffer = null;
+        const dir = this.resolveDashDir(f, { ...input, dash: input.dash || 'auto' }) || 'fwd';
+        this.triggerDash(f, dir);
+        this.updatePhysics(f, dt);
+        return;
+      }
+
+      // Jump cancel out of Launchers (Uppercut / Special2)!
+      if ((f.action === 'uppercut' || f.action === 'special2') && input.moveY > 0.6 && progress >= 0.56) {
+        f.vy = 15.2;
+        f.vx = input.moveX * 6.4;
+        f.action = 'jump';
+        this.updatePhysics(f, dt);
+        return;
+      }
+
+      // Free-flow Gatling Combo Routes (Any-Order Punch <-> Kick <-> Sweep <-> Uppercut <-> Spirits)
+      if (this.canCancelIntoCombo(f) && f.comboBuffer && f.action !== 'rage_art') {
+        if (f.action === 'punch1' && f.comboBuffer === 'punch') {
+          f.comboBuffer = null;
+          this.startAction(f, 'punch2');
+        } else if (f.action === 'punch2' && f.comboBuffer === 'punch') {
+          f.comboBuffer = null;
+          this.startAction(f, input.moveY < -0.4 ? 'uppercut' : 'punch3');
+        } else if (
+          (f.action === 'punch1' || f.action === 'punch2' || f.action === 'uppercut') &&
+          f.comboBuffer === 'kick'
+        ) {
+          f.comboBuffer = null;
+          this.startAction(f, input.moveY < -0.4 ? 'kick_low' : 'kick_high');
+        } else if (f.action === 'kick_high' && f.comboBuffer === 'punch') {
+          f.comboBuffer = null;
+          this.startAction(f, input.moveY < -0.4 ? 'uppercut' : 'punch3');
+        } else if (f.action === 'kick_high' && f.comboBuffer === 'kick') {
+          f.comboBuffer = null;
+          this.startAction(f, 'kick_low');
+        } else if (f.action === 'kick_low' && f.comboBuffer === 'punch') {
+          f.comboBuffer = null;
+          this.startAction(f, 'uppercut');
+        } else if (f.action === 'kick_low' && f.comboBuffer === 'kick') {
+          f.comboBuffer = null;
+          this.startAction(f, 'kick_high');
+        } else if (f.action === 'uppercut' && f.comboBuffer === 'punch') {
+          f.comboBuffer = null;
+          this.startAction(f, 'punch3');
+        } else if (f.comboBuffer === 'special2' && this.canUseSpecial(f, 2) && f.action !== 'special2') {
+          f.comboBuffer = null;
+          this.startSpecialReady(f, opp, 'special2');
+        } else if (f.comboBuffer === 'special1' && this.canUseSpecial(f, 1) && f.action !== 'special1') {
+          f.comboBuffer = null;
+          this.startSpecialReady(f, opp, 'special1');
+        }
+      }
+
+      if (f.actionTimer >= f.actionDuration) {
+        f.action = f.y > 0.05 ? 'jump' : 'idle';
+      }
+      this.updatePhysics(f, dt);
+      return;
+    }
+
+    // Flexible Dash with dash-attack cancel!
+    if (f.action === 'dash_fwd' || f.action === 'dash_back') {
+      f.actionTimer += dt;
+      if (input.punch) {
+        this.startAction(f, f.action === 'dash_fwd' ? 'punch2' : 'uppercut');
+        this.updatePhysics(f, dt);
+        return;
+      }
+      if (input.kick) {
+        this.startAction(f, 'kick_high');
+        this.updatePhysics(f, dt);
+        return;
+      }
+      if (f.actionTimer >= f.actionDuration) {
+        f.action = f.y > 0.05 ? 'jump' : 'idle';
+        f.vx *= 0.35;
+      }
+      this.updatePhysics(f, dt);
+      return;
+    }
+
+    // Flexible Airborne Control (Air steer + Double Jump + Air Dash + Air Slam / Flying Kick)
+    if (f.y > 0.05) {
+      if (Math.abs(input.moveX) > 0.15) {
+        const targetVx = input.moveX * 6.4 * f.speedScale;
+        f.vx += (targetVx - f.vx) * Math.min(1, dt * 8.5);
+      }
+      if (input.dash && !f.airDashUsed) {
+        const dir = this.resolveDashDir(f, input) || 'fwd';
+        this.triggerDash(f, dir);
+      } else if (input.moveY > 0.72 && f.vy < 4.5 && f.airJumpsLeft > 0) {
+        f.vy = 13.6;
+        f.vx = input.moveX * 6.2;
+        f.airJumpsLeft -= 1;
+        f.action = 'jump';
+      } else if (input.punch) {
+        this.startAction(f, 'air_slam');
+      } else if (input.kick) {
+        this.startAction(f, 'kick_air');
+      } else if (input.special1 && this.canUseSpecial(f, 1)) {
+        this.startSpecialReady(f, opp, 'special1');
+      }
+      this.updatePhysics(f, dt);
+      if (f.y <= 0.01 && !this.isBusyAttack(f.action)) {
+        f.action = 'idle';
+      }
+      return;
+    }
+
+    // Instant Rage Art from neutral
+    if (input.rageArt && this.canRageArt(f)) {
+      this.startAction(f, 'rage_art', 3);
+      this.updatePhysics(f, dt);
+      return;
+    }
+
+    // Dedicated Block / Crouch Block / Just-Frame Parry + Instant Dash Evade Cancel
+    const holdingBack = input.moveX * f.facing < -0.58 && this.isBusyAttack(opp.action);
+    if (input.block || holdingBack) {
+      if (input.dash) {
+        const dir = this.resolveDashDir(f, input) || 'back';
+        this.triggerDash(f, dir);
+        this.updatePhysics(f, dt);
+        return;
+      }
+      if (f.action !== 'block' && f.action !== 'crouch_block' && input.block) {
+        f.parryWindow = 0.24;
+      }
+      f.action = input.moveY < -0.45 ? 'crouch_block' : 'block';
+      f.vx *= Math.pow(0.05, dt);
+      this.updatePhysics(f, dt);
+      return;
+    }
+
+    // Consume neutral attack / special buttons
+    if (input.special2 && this.canUseSpecial(f, 2)) {
+      this.startSpecialReady(f, opp, 'special2');
+      return;
+    }
+    if (input.special1 && this.canUseSpecial(f, 1)) {
+      this.startSpecialReady(f, opp, 'special1');
+      return;
+    }
+    if (input.punch || f.comboBuffer === 'punch') {
+      f.comboBuffer = null;
+      if (input.moveY < -0.42) this.startAction(f, 'uppercut');
+      else this.startAction(f, 'punch1');
+      return;
+    }
+    if (input.kick || f.comboBuffer === 'kick') {
+      f.comboBuffer = null;
+      this.startAction(f, input.moveY < -0.42 ? 'kick_low' : 'kick_high');
+      return;
+    }
+
+    // Grounded Dash / Sidestep Evade
+    const dashDir = this.resolveDashDir(f, input);
+    if (dashDir) {
+      this.triggerDash(f, dashDir);
+      this.updatePhysics(f, dt);
+      return;
+    }
+
+    // Responsive Jump / Crouch / Smooth Analog Walk / Special Brace hold
+    if (input.moveY > 0.52 && f.y <= 0.02) {
+      f.vy = 15.0;
+      f.vx = input.moveX * 6.4 * f.speedScale;
+      f.action = 'jump';
+    } else if (input.moveY < -0.48) {
+      f.action = 'crouch';
+      // Allow subtle crouch creep so player never feels glued!
+      f.vx = Math.abs(input.moveX) > 0.25 ? input.moveX * 2.4 : f.vx * Math.pow(0.05, dt);
+    } else if (Math.abs(input.moveX) > 0.14) {
+      const moveSpeed = (input.moveX * f.facing > 0 ? 6.8 : 5.8) * f.speedScale;
+      const targetVx = input.moveX * moveSpeed;
+      f.vx += (targetVx - f.vx) * Math.min(1, dt * 18);
+      f.action = input.moveX * f.facing > 0 ? 'walk_fwd' : 'walk_back';
+    } else if (f.action === 'special_brace') {
+      f.actionTimer += dt;
+      f.vx *= Math.pow(0.04, dt);
+      if (f.actionTimer >= f.actionDuration) {
+        f.action = 'idle';
+      }
+    } else {
+      f.action = 'idle';
+      f.vx *= Math.pow(0.04, dt);
+    }
+
+    this.updatePhysics(f, dt);
+  }
+
+  private updatePhysics(f: FighterSimEntity, dt: number): void {
+    f.x += f.vx * dt;
+    if (f.y > 0 || f.vy > 0) {
+      f.vy += GRAVITY * dt;
+      f.y += f.vy * dt;
+      if (f.y <= 0) {
+        f.y = 0;
+        f.vy = 0;
+        f.airJumpsLeft = 1;
+        f.airDashUsed = false;
+      }
+    } else {
+      f.airJumpsLeft = 1;
+      f.airDashUsed = false;
+    }
+    if (f.x < -STAGE_HALF_X) {
+      f.x = -STAGE_HALF_X;
+      if (f.action !== 'launched') f.vx = 0;
+    } else if (f.x > STAGE_HALF_X) {
+      f.x = STAGE_HALF_X;
+      if (f.action !== 'launched') f.vx = 0;
+    }
+  }
+
+  private resolveSeparation(a: FighterSimEntity, b: FighterSimEntity): void {
+    // Allow dashing / evading fighters to phase right through to switch sides & escape corners!
+    if (
+      a.action === 'dash_fwd' ||
+      b.action === 'dash_fwd' ||
+      a.invulnTimer > 0.04 ||
+      b.invulnTimer > 0.04
+    ) {
+      return;
+    }
+    if (Math.abs(a.y - b.y) > 1.7) return;
+    const dx = b.x - a.x;
+    const absDx = Math.abs(dx);
+    if (absDx < FIGHTER_MIN_SEP) {
+      const overlap = (FIGHTER_MIN_SEP - absDx) * 0.5;
+      const sign = dx >= 0 ? 1 : -1;
+      a.x = Math.max(-STAGE_HALF_X, Math.min(STAGE_HALF_X, a.x - sign * overlap));
+      b.x = Math.max(-STAGE_HALF_X, Math.min(STAGE_HALF_X, b.x + sign * overlap));
+    }
+  }
+
+  private resolveAttackHit(att: FighterSimEntity, def: FighterSimEntity): void {
+    const spec = MOVE_SPECS[att.action];
+    if (!spec || att.hitDone) return;
+    const progress = att.actionTimer / Math.max(0.01, att.actionDuration);
+    if (progress < spec.hitStart || progress > spec.hitEnd) return;
+
+    if (def.invulnTimer > 0 || def.action === 'knockdown' || def.action === 'ko') return;
+
+    const dx = (def.x - att.x) * att.facing;
+    const dy = Math.abs(def.y - att.y);
+    if (dx < -0.35 || dx > spec.range || dy > (spec.isRage ? 3.8 : 2.45)) return;
+
+    att.hitDone = true;
+    const impactX = (att.x + def.x) * 0.5;
+    const impactY = Math.max(0.85, (att.y + def.y) * 0.5 + 1.2);
+    const sp = SPIRITS[att.spiritId];
+    const skin = sp.skins.find((k) => k.id === att.skinId) || sp.skins[0];
+
+    if (spec.height === 'high' && def.action === 'crouch') {
+      return;
+    }
+
+    // Just-Frame Parry!
+    if ((def.action === 'block' || def.action === 'crouch_block') && def.parryWindow > 0 && !spec.isRage) {
+      def.action = 'parry_flash';
+      def.actionTimer = 0;
+      def.actionDuration = 0.26;
+      def.heat = Math.min(100, def.heat + 24);
+      att.hitStunTimer = 0.52;
+      att.action = 'hitstun';
+      att.vx = -att.facing * 3.8;
+      this.state.hitStopTimer = 0.11;
+      if (def.isPlayer) this.state.p1Stats.parries += 1;
+      this.pushImpact(impactX, impactY, '#facc15', 'parry', att.facing, def.spiritId, 0.45);
+      this.pushCallout('parry', 'PARRY!', 'TANGKIS SEMPURNA', def.id, 0.9);
+      this.hooks.onParry?.();
+      return;
+    }
+
+    // Active Block / Crouch Block check
+    const canBlock =
+      (def.action === 'block' && spec.height !== 'low') ||
+      (def.action === 'crouch_block' && spec.height !== 'mid');
+    if (canBlock && !spec.isRage) {
+      def.guardHealth -= spec.guardDamage;
+      const chip = Math.round(spec.damage * 0.13 * att.atkScale);
+      def.hp = Math.max(1, def.hp - chip);
+      def.vx = att.facing * spec.pushback * 2.2;
+      def.heat = Math.min(100, def.heat + 6);
+      att.heat = Math.min(100, att.heat + spec.heatGain * 0.45);
+
+      if (def.guardHealth <= 0) {
+        def.guardHealth = 100;
+        def.action = 'hitstun';
+        def.hitStunTimer = 0.85;
+        this.state.hitStopTimer = 0.12;
+        this.pushCallout('guard_break', 'PERTAHANAN PECAH!', 'GUARD BREAK', att.id, 1.05);
+        this.pushImpact(impactX, impactY, '#f97316', 'heavy', att.facing, att.spiritId, 0.5);
+        this.hooks.onHit?.('heavy', att.spiritId);
+      } else {
+        def.blockStunTimer = spec.blockStun;
+        this.state.hitStopTimer = spec.hitStop * 0.7;
+        this.pushImpact(impactX, impactY, '#60a5fa', 'block', att.facing, att.spiritId, 0.28);
+        this.hooks.onBlock?.();
+      }
+      return;
+    }
+
+    // CLEAN HIT!
+    const isCounter = this.isBusyAttack(def.action);
+    const dmgScale = Math.max(0.45, 1 - att.comboHits * 0.08);
+    const levelMul = 1 + (att.spiritLevel - 1) * 0.04;
+    const rawDamage = spec.damage * levelMul * att.atkScale * dmgScale * (isCounter ? 1.24 : 1.0);
+    const finalDmg = Math.max(12, Math.round(rawDamage));
+
+    def.hp = Math.max(0, def.hp - finalDmg);
+    def.hitFlash = 1.0;
+    def.standTimer = Math.max(0, def.standTimer - 0.5);
+
+    att.comboHits += 1;
+    att.comboDamage += finalDmg;
+    att.comboResetTimer = 1.65;
+    att.heat = Math.min(100, att.heat + spec.heatGain);
+    def.heat = Math.min(100, def.heat + Math.round(spec.heatGain * 0.65));
+
+    if (att.isPlayer) {
+      this.state.p1Stats.hitsLanded += 1;
+      this.state.p1Stats.damageDealt += finalDmg;
+      this.state.p1Stats.maxCombo = Math.max(this.state.p1Stats.maxCombo, att.comboHits);
+    }
+
+    this.state.hitStopTimer = spec.hitStop * (isCounter ? 1.25 : 1.0);
+    if (spec.isRage) {
+      this.state.cameraZoom = 0.85;
+      this.state.cameraFocusSide = def.id;
+    } else if (spec.isLauncher || isCounter) {
+      this.state.cameraZoom = 0.42;
+      this.state.cameraFocusSide = def.id;
+    }
+
+    if (spec.isLauncher || spec.isSweep || spec.isAirSlam || def.y > 0.25) {
+      def.action = 'launched';
+      def.vx = att.facing * spec.knockX;
+      def.vy = Math.max(spec.knockY, def.y > 0.25 ? 8.2 : spec.knockY);
+      def.juggleCount += 1;
+    } else {
+      def.action = 'hitstun';
+      def.hitStunTimer = spec.hitStun * (isCounter ? 1.2 : 1.0);
+      def.vx = att.facing * spec.pushback * 2.5;
+    }
+
+    const impactKind: FightImpactEvent['kind'] = spec.isRage
+      ? 'rage'
+      : spec.isSpirit
+        ? 'spirit'
+        : spec.isLauncher || spec.isAirSlam
+          ? 'launcher'
+          : spec.damage >= 100
+            ? 'heavy'
+            : 'light';
+    this.pushImpact(
+      impactX,
+      impactY,
+      spec.isRage ? '#fde047' : skin.auraHex,
+      impactKind,
+      att.facing,
+      att.spiritId,
+      spec.isRage ? 0.82 : 0.42,
+    );
+
+    if (isCounter && !spec.isRage) {
+      this.pushCallout('counter', 'BALAS SERANG!', 'COUNTER +24%', att.id, 0.85);
+    }
+
+    if (spec.isRage) {
+      this.hooks.onRageImpact?.(att.spiritId, Math.max(1, att.comboHits));
+    } else if (isCounter) {
+      this.hooks.onHit?.('counter', att.spiritId);
+    } else if (spec.isLauncher || spec.isAirSlam) {
+      this.hooks.onHit?.('launcher', att.spiritId);
+    } else if (spec.damage >= 100) {
+      this.hooks.onHit?.('heavy', att.spiritId);
+    } else {
+      this.hooks.onHit?.('light', att.spiritId);
+    }
+  }
+
+  private updateProjectiles(dt: number): void {
+    const s = this.state;
+    for (let i = s.projectiles.length - 1; i >= 0; i--) {
+      const p = s.projectiles[i];
+      p.x += p.vx * dt;
+      p.life -= dt;
+
+      const target = p.owner === 'p1' ? s.p2 : s.p1;
+      const attacker = p.owner === 'p1' ? s.p1 : s.p2;
+      if (
+        !p.hit &&
+        target.invulnTimer <= 0 &&
+        target.action !== 'ko' &&
+        target.action !== 'knockdown' &&
+        Math.abs(p.x - target.x) < 0.85 &&
+        Math.abs(p.y - (target.y + 1.15)) < 1.35
+      ) {
+        p.hit = true;
+        const dir: 1 | -1 = p.vx >= 0 ? 1 : -1;
+        if (target.action === 'block' || target.action === 'crouch_block') {
+          if (target.parryWindow > 0) {
+            target.action = 'parry_flash';
+            target.actionTimer = 0;
+            target.actionDuration = 0.24;
+            target.heat = Math.min(100, target.heat + 20);
+            if (target.isPlayer) s.p1Stats.parries += 1;
+            this.pushImpact(p.x, p.y, '#facc15', 'parry', dir, target.spiritId, 0.42);
+            this.hooks.onParry?.();
+          } else {
+            const chip = Math.round(p.damage * 0.16);
+            target.hp = Math.max(1, target.hp - chip);
+            target.blockStunTimer = 0.2;
+            target.vx = dir * 2.5;
+            this.pushImpact(p.x, p.y, '#60a5fa', 'block', dir, p.spiritId, 0.28);
+            this.hooks.onBlock?.();
+          }
+        } else {
+          const dmg = Math.max(18, Math.round(p.damage * Math.max(0.5, 1 - attacker.comboHits * 0.08)));
+          target.hp = Math.max(0, target.hp - dmg);
+          target.hitFlash = 1.0;
+          target.action = 'hitstun';
+          target.hitStunTimer = 0.44;
+          target.vx = dir * 5.2;
+          attacker.comboHits += 1;
+          attacker.comboDamage += dmg;
+          attacker.comboResetTimer = 1.5;
+          if (attacker.isPlayer) {
+            s.p1Stats.hitsLanded += 1;
+            s.p1Stats.damageDealt += dmg;
+            s.p1Stats.maxCombo = Math.max(s.p1Stats.maxCombo, attacker.comboHits);
+          }
+          this.pushImpact(p.x, p.y, p.color, 'spirit', dir, p.spiritId, 0.45);
+          this.hooks.onHit?.('heavy', p.spiritId);
+        }
+        s.projectiles.splice(i, 1);
+        continue;
+      }
+
+      if (p.life <= 0 || Math.abs(p.x) > STAGE_HALF_X + 2) {
+        s.projectiles.splice(i, 1);
+      }
+    }
+  }
+
+  private triggerKo(): void {
+    const s = this.state;
+    s.phase = 'ko_slowmo';
+    this.phaseTimer = 1.35;
+    const loser = s.p1.hp <= 0 ? s.p1 : s.p2;
+    const winner = s.p1.hp <= 0 ? s.p2 : s.p1;
+    loser.action = 'ko';
+    loser.vx = -loser.facing * 9.0;
+    loser.vy = 10.5;
+    winner.standTimer = 2.6;
+    winner.standSlot = 3;
+    s.cameraZoom = 0.72;
+    s.cameraFocusSide = loser.id;
+
+    const isPerfect = winner.hp >= winner.maxHp * 0.99;
+    this.pushCallout(
+      isPerfect ? 'perfect' : 'ko',
+      isPerfect ? 'SEMPURNA!' : 'K.O.!',
+      winner.name,
+      winner.id,
+      1.6,
+    );
+    this.hooks.onKo?.();
+    if (winner.isPlayer) s.p1Stats.kos += 1;
+  }
+
+  private finishRoundByTimeout(): void {
+    const s = this.state;
+    const p1Pct = s.p1.hp / s.p1.maxHp;
+    const p2Pct = s.p2.hp / s.p2.maxHp;
+    if (p1Pct >= p2Pct) s.p1.roundsWon += 1;
+    else s.p2.roundsWon += 1;
+    s.phase = 'round_over';
+    this.phaseTimer = 2.1;
+  }
+
+  private finishRound(): void {
+    const s = this.state;
+    const winner = s.p1.hp > s.p2.hp ? s.p1 : s.p2;
+    winner.roundsWon += 1;
+    winner.action = 'victory';
+    s.phase = 'round_over';
+    this.phaseTimer = 2.0;
+  }
+
+  public getSnapshot(): FightSnapshot {
+    return this.state;
+  }
+}
