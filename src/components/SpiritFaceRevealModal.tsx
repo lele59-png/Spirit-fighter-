@@ -113,7 +113,11 @@ export const SpiritFaceRevealModal: React.FC<SpiritFaceRevealModalProps> = ({
             {/* New Face */}
             <div className="flex flex-col items-center gap-2 text-center">
               <div
-                className="h-36 w-36 overflow-hidden rounded-2xl border-2 bg-black shadow-2xl sm:h-40 sm:w-40 animate-pulse"
+                className={`h-36 w-36 overflow-hidden rounded-2xl border-2 bg-black shadow-2xl sm:h-40 sm:w-40 ${
+                  newGrade.isSSS || newGrade.grade === 'S' || promotedGrade
+                    ? 'animate-rare-slowmo'
+                    : 'animate-pulse'
+                }`}
                 style={{
                   borderColor: newForm.frameBorderHex,
                   boxShadow: `0 0 32px ${newForm.glowHex}`,

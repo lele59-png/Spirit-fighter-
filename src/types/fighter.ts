@@ -19,6 +19,10 @@ export type FighterAction =
   | 'kick_high'
   | 'kick_low'
   | 'kick_air'
+  | 'air_launcher'
+  | 'air_combo_1'
+  | 'air_combo_2'
+  | 'air_combo_3'
   | 'air_slam'
   | 'uppercut'
   | 'special_ready'
@@ -48,6 +52,7 @@ export interface FighterInput {
   special2?: boolean;
   rageArt?: boolean;
   teamCombo?: boolean;
+  airCombo?: boolean;
   dash?: 'fwd' | 'back' | 'auto' | null;
 }
 
@@ -89,12 +94,14 @@ export interface FighterSimEntity {
   airJumpsLeft: number;
   airDashUsed: boolean;
   justLanded: number; // Seconds remaining of landing compression rebound
-  comboBuffer: 'punch' | 'kick' | 'special1' | 'special2' | 'dash' | 'team_combo' | null;
+  comboBuffer: 'punch' | 'kick' | 'air_combo' | 'special1' | 'special2' | 'dash' | 'team_combo' | null;
   comboBufferTimer: number;
   comboHits: number;
   comboDamage: number;
   comboResetTimer: number;
   juggleCount: number;
+  attackVariant: number;
+  airComboStep: number;
   hitFlash: number;
   guardHealth: number; // 0..100 guard meter
 

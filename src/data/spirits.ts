@@ -699,6 +699,31 @@ export function formatSpiritGradeLabel(level: number): string {
   return `${info.grade} · Lv.${info.level}`;
 }
 
+export interface SpiritArmorInfo {
+  level: number;
+  name: string;
+  piece: string;
+  bonusDef: number;
+}
+
+export const SPIRIT_ARMOR_TIERS: SpiritArmorInfo[] = [
+  { level: 1, name: 'Roh Asas', piece: 'Bentuk Roh Murni', bonusDef: 0 },
+  { level: 2, name: 'Pelindung Dada', piece: 'Cuirass Dada & Teras Roh', bonusDef: 8 },
+  { level: 3, name: 'Perisai Bahu', piece: 'Pauldron Berbucu & Tanduk', bonusDef: 16 },
+  { level: 4, name: 'Kolar & Sabuk Besi', piece: 'Gorget Leher & Tali Pinggang', bonusDef: 26 },
+  { level: 5, name: 'Sarung Tangan Besi', piece: 'Gauntlet Lengan & Visor Dagu', bonusDef: 38 },
+  { level: 6, name: 'Sirip Tempur', piece: 'Sirip Siku & Topeng Pipi', bonusDef: 52 },
+  { level: 7, name: 'Sayap Roh Emas', piece: 'Sayap Bilah Emas & Jambul', bonusDef: 68 },
+  { level: 8, name: 'Jubah Perang & Halo', piece: 'Mantel Besi & Halo Rune', bonusDef: 86 },
+  { level: 9, name: 'Aegis Diraja', piece: 'Sayap Tiga Bilah & Perisai Dada', bonusDef: 108 },
+  { level: 10, name: 'Armor Maharaja SSS', piece: 'Regalia Emas & 6 Perisai Orbit', bonusDef: 140 },
+];
+
+export function getSpiritArmorInfo(level: number): SpiritArmorInfo {
+  const safeLv = Math.max(1, Math.min(10, Math.floor(level || 1)));
+  return SPIRIT_ARMOR_TIERS[safeLv - 1] || SPIRIT_ARMOR_TIERS[0];
+}
+
 export const SPIRIT_DEFEAT_COOLDOWN_MS = 3 * 60 * 1000; // 3 minutes rest after losing 3 rounds
 
 export const SPIRIT_UNLOCK_COSTS: Record<SpiritId, number> = {

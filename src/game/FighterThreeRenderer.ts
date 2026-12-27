@@ -101,6 +101,9 @@ interface FighterVisual {
   visualKey: string;
   pose: AnimPose;
   afterimageTimer: number;
+  walkPhase: number;
+  smoothVx: number;
+  bobOffset: number;
 }
 
 interface Particle {
@@ -125,6 +128,8 @@ interface GhostStreak {
 
 const _sparkGeo = new THREE.BoxGeometry(0.12, 0.12, 0.68);
 const _emberGeo = new THREE.OctahedronGeometry(0.13, 0);
+const _flameDropGeo = new THREE.ConeGeometry(0.15, 0.62, 6);
+const _trailRibbonGeo = new THREE.BoxGeometry(0.055, 0.085, 2.4);
 const _ringGeo = new THREE.TorusGeometry(0.85, 0.095, 8, 28);
 const _hitCoreGeo = new THREE.SphereGeometry(0.45, 12, 10);
 const _hitBladeGeo = new THREE.ConeGeometry(0.11, 2.35, 4);
@@ -135,6 +140,7 @@ const _projCoreGeo = new THREE.OctahedronGeometry(0.34, 0);
 const _projRingGeo = new THREE.TorusGeometry(0.54, 0.06, 6, 18);
 const _camTarget = new THREE.Vector3();
 const _camPos = new THREE.Vector3();
+const _dashPalette = ['#fff7ed', '#fde047', '#fb923c', '#ea580c', '#f97316'];
 
 /** Asymmetric wind-up coil -> crisp snap -> elastic follow-through curve (eliminates stiff sine punches) */
 function whipSnap(p: number): number {
@@ -151,7 +157,7 @@ function disposeObjectSubtree(root: THREE.Object3D): void {
   const mats = new Set<THREE.Material>();
   root.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
-      if (obj.geometry) geos.add(obj.geometry);
+      if (obj.geometry && !obj.geometry.userData?.shared) geos.add(obj.geometry);
       if (Array.isArray(obj.material)) obj.material.forEach((m) => mats.add(m));
       else if (obj.material) mats.add(obj.material);
     }
@@ -186,14 +192,52 @@ export class FighterThreeRenderer {
   private stageHandles: ArenaStageHandles | null = null;
 
   private particles: Particle[] = [];
+  private ambientPool: Particle[] = [];
+  private dashFlamePool: Particle[] = [];
+  private dashFlameCursor = 0;
+  private lightTrailPool: GhostStreak[] = [];
+  private lightTrailCursor = 0;
+  private afterimagePool: GhostStreak[] = [];
+  private afterimageCursor = 0;
+  private sharedParticleMats = new Map<string, THREE.MeshBasicMaterial>();
   private ghostStreaks: GhostStreak[] = [];
   private shockRings: { mesh: THREE.Mesh; life: number; maxLife: number; grow: number }[] = [];
   private projectileMeshes = new Map<number, THREE.Group>();
   private handledImpacts = new Set<number>();
   private ambientEmberTimer = 0;
+  private dashTrailTimerP1 = 0;
+  private dashTrailTimerP2 = 0;
   private standRushTimer = 0;
   private shakeIntensity = 0;
+  private smoothCamTarget = new THREE.Vector3(0, 1.65, 0);
+  private camInitialized = false;
+  private cameraMode: 'auto' | 'back' | 'side' = 'auto';
+  private autoCameraSide = false;
+  private autoCameraBlend = 0; // 0 = behind player, 1 = side view
+  private autoSideHoldTimer = 0;
+  private effectiveCameraView: 'back' | 'side' = 'back';
   private latestSnapshot: FightSnapshot | null = null;
+
+  public setCameraMode(mode: 'auto' | 'back' | 'side'): void {
+    this.cameraMode = mode;
+    if (mode === 'back') {
+      this.autoCameraSide = false;
+      this.autoSideHoldTimer = 0;
+    } else if (mode === 'side') {
+      this.autoCameraSide = true;
+    } else if (this.latestSnapshot) {
+      const dist = Math.abs(this.latestSnapshot.p1.x - this.latestSnapshot.p2.x);
+      this.autoCameraSide = dist <= 3.6;
+      this.autoSideHoldTimer = 0;
+    } else {
+      this.autoCameraSide = false;
+      this.autoSideHoldTimer = 0;
+    }
+  }
+
+  public getEffectiveCameraView(): 'back' | 'side' {
+    return this.effectiveCameraView;
+  }
 
   constructor(container: HTMLElement, arenaId: ArenaStageId = 'gunung_berapi') {
     this.container = container;
@@ -275,7 +319,130 @@ export class FighterThreeRenderer {
       this.renderer.compile(this.scene, this.camera);
     }
 
+    this.initVfxPools();
     this.startLoop();
+  }
+
+  private initVfxPools(): void {
+    // Pre-allocate zero-GC pooled flame embers for blazing dash trails
+    for (let i = 0; i < 72; i++) {
+      const m = new THREE.Mesh(
+        i % 2 === 0 ? _flameDropGeo : _emberGeo,
+        new THREE.MeshBasicMaterial({
+          color: _dashPalette[i % _dashPalette.length],
+          transparent: true,
+          opacity: 0.92,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        }),
+      );
+      m.visible = false;
+      this.scene.add(m);
+      this.dashFlamePool.push({ mesh: m, vx: 0, vy: 0, vz: 0, life: 1, maxLife: 1, gravity: 2 });
+    }
+    // Pre-allocate zero-GC pooled glowing light-ribbon streaks
+    for (let i = 0; i < 40; i++) {
+      const m = new THREE.Mesh(
+        _trailRibbonGeo,
+        new THREE.MeshBasicMaterial({
+          color: '#fde047',
+          transparent: true,
+          opacity: 0.85,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        }),
+      );
+      m.visible = false;
+      this.scene.add(m);
+      this.lightTrailPool.push({ mesh: m, life: 1, maxLife: 1, vx: 0, vy: 0, vz: 0, stretch: 1 });
+    }
+    // Pre-allocate zero-GC pooled ghost afterimages
+    for (let i = 0; i < 14; i++) {
+      const m = new THREE.Mesh(
+        _ghostGeo,
+        new THREE.MeshBasicMaterial({
+          color: '#fb923c',
+          transparent: true,
+          opacity: 0.45,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          wireframe: true,
+        }),
+      );
+      m.visible = false;
+      this.scene.add(m);
+      this.afterimagePool.push({ mesh: m, life: 1, maxLife: 1 });
+    }
+  }
+
+  private spawnDashFireTrail(
+    x: number,
+    y: number,
+    moveDir: number,
+    auraHex: string,
+    isBurst: boolean,
+    isUpward = false,
+  ): void {
+    const flameCount = isBurst ? 14 : 3;
+    const trailDir = moveDir === 0 ? -1 : -Math.sign(moveDir);
+    for (let i = 0; i < flameCount; i++) {
+      const slot = this.dashFlamePool[this.dashFlameCursor];
+      this.dashFlameCursor = (this.dashFlameCursor + 1) % this.dashFlamePool.length;
+      const mat = slot.mesh.material as THREE.MeshBasicMaterial;
+      const useAura = i % 4 === 0;
+      mat.color.set(useAura ? auraHex : _dashPalette[i % _dashPalette.length]);
+      mat.opacity = 0.95;
+
+      const spreadY = isBurst ? (Math.random() - 0.1) * 1.45 : Math.random() * 1.5;
+      const spreadZ = (Math.random() - 0.5) * 0.85;
+      slot.mesh.position.set(
+        x + trailDir * (Math.random() * 0.45),
+        Math.max(0.08, y + (isUpward ? Math.random() * 0.55 : spreadY)),
+        spreadZ,
+      );
+      slot.vx = trailDir * (isBurst ? 5.5 + Math.random() * 8.5 : 2.8 + Math.random() * 4.5);
+      slot.vy = isUpward
+        ? -2.5 - Math.random() * 4.5
+        : isBurst
+          ? 0.8 + Math.random() * 4.4
+          : 0.9 + Math.random() * 3.1;
+      slot.vz = (Math.random() - 0.5) * (isBurst ? 3.8 : 1.8);
+      slot.life = 0;
+      slot.maxLife = isBurst ? 0.34 + Math.random() * 0.24 : 0.24 + Math.random() * 0.18;
+      slot.gravity = isUpward ? -3.0 : 2.4;
+      slot.mesh.rotation.set(
+        isUpward ? Math.PI : Math.random() * 0.6,
+        0,
+        trailDir * (Math.PI * 0.44 + (Math.random() - 0.5) * 0.35),
+      );
+      slot.mesh.scale.setScalar(isBurst ? 1.15 + Math.random() * 0.65 : 0.72 + Math.random() * 0.55);
+      slot.mesh.visible = true;
+    }
+
+    const streakCount = isBurst ? 7 : 2;
+    for (let i = 0; i < streakCount; i++) {
+      const slot = this.lightTrailPool[this.lightTrailCursor];
+      this.lightTrailCursor = (this.lightTrailCursor + 1) % this.lightTrailPool.length;
+      const mat = slot.mesh.material as THREE.MeshBasicMaterial;
+      mat.color.set(i % 2 === 0 ? auraHex : i % 3 === 0 ? '#fff7ed' : '#fb923c');
+      mat.opacity = 0.88;
+
+      const hy = isUpward ? y + Math.random() * 0.9 : y + 0.35 + (i % 3) * 0.52 + (Math.random() - 0.5) * 0.25;
+      slot.mesh.position.set(
+        x + trailDir * (0.25 + Math.random() * 0.55),
+        Math.max(0.12, hy),
+        (Math.random() - 0.5) * 0.75,
+      );
+      slot.mesh.rotation.set(isUpward ? Math.PI / 2 : (Math.random() - 0.5) * 0.16, Math.PI / 2, 0);
+      slot.vx = trailDir * (isBurst ? 9.5 + Math.random() * 6.5 : 5.2 + Math.random() * 3.8);
+      slot.vy = isUpward ? -6.5 : (Math.random() - 0.5) * 0.8;
+      slot.vz = 0;
+      slot.life = 0;
+      slot.maxLife = isBurst ? 0.26 + Math.random() * 0.12 : 0.18 + Math.random() * 0.08;
+      slot.stretch = isBurst ? 1.45 + Math.random() * 0.65 : 0.95 + Math.random() * 0.45;
+      slot.mesh.scale.set(1.0, 1.0, slot.stretch);
+      slot.mesh.visible = true;
+    }
   }
 
   private ensureFighterVisual(f: FighterSimEntity, existing: FighterVisual | null): FighterVisual {
@@ -346,7 +513,19 @@ export class FighterThreeRenderer {
       visualKey: nextKey,
       pose: createNeutralPose(),
       afterimageTimer: 0,
+      walkPhase: f.id === 'p1' ? 0 : Math.PI * 0.65,
+      smoothVx: 0,
+      bobOffset: 0,
     };
+  }
+
+  private getSharedParticleMat(colorHex: string): THREE.MeshBasicMaterial {
+    let mat = this.sharedParticleMats.get(colorHex);
+    if (!mat) {
+      mat = new THREE.MeshBasicMaterial({ color: colorHex });
+      this.sharedParticleMats.set(colorHex, mat);
+    }
+    return mat;
   }
 
   public updateSnapshot(snap: FightSnapshot): void {
@@ -354,20 +533,16 @@ export class FighterThreeRenderer {
   }
 
   private spawnAfterimage(x: number, y: number, colorHex: string): void {
-    if (this.ghostStreaks.length > 16) return;
-    const m = new THREE.Mesh(
-      _ghostGeo,
-      new THREE.MeshBasicMaterial({
-        color: colorHex,
-        transparent: true,
-        opacity: 0.42,
-        depthWrite: false,
-        wireframe: true,
-      }),
-    );
-    m.position.set(x, y + 1.05, 0);
-    this.scene.add(m);
-    this.ghostStreaks.push({ mesh: m, life: 0, maxLife: 0.22 });
+    const slot = this.afterimagePool[this.afterimageCursor];
+    this.afterimageCursor = (this.afterimageCursor + 1) % this.afterimagePool.length;
+    const mat = slot.mesh.material as THREE.MeshBasicMaterial;
+    mat.color.set(colorHex);
+    mat.opacity = 0.46;
+    slot.mesh.position.set(x, y + 1.05, 0);
+    slot.mesh.scale.set(1, 1, 1);
+    slot.mesh.visible = true;
+    slot.life = 0;
+    slot.maxLife = 0.24;
   }
 
   private spawnStandRushBurst(x: number, y: number, dir: 1 | -1, colorHex: string, count = 4): void {
@@ -417,9 +592,11 @@ export class FighterThreeRenderer {
                 : ev.kind === 'heavy'
                   ? 22
                   : 18;
-    const mat = new THREE.MeshBasicMaterial({ color: ev.color });
-    for (let i = 0; i < count; i++) {
-      const m = new THREE.Mesh(i % 3 === 0 ? _emberGeo : _sparkGeo, mat.clone());
+    const mat = this.getSharedParticleMat(ev.color);
+    const maxBurstCap = 68;
+    const spawnCount = Math.max(0, Math.min(count, maxBurstCap - this.particles.length));
+    for (let i = 0; i < spawnCount; i++) {
+      const m = new THREE.Mesh(i % 3 === 0 ? _emberGeo : _sparkGeo, mat);
       m.position.set(ev.x, ev.y, 0.3 + (Math.random() - 0.5) * 0.6);
       const baseSpeed = ev.kind === 'rage' || ev.kind === 'stand_rush' ? 12.8 : ev.kind === 'dash' ? 4.8 : 9.4;
       const speed = baseSpeed * (0.5 + Math.random() * 0.9);
@@ -435,8 +612,33 @@ export class FighterThreeRenderer {
         vy,
         vz,
         life: 0,
-        maxLife: 0.3 + Math.random() * 0.3,
+        maxLife: 0.28 + Math.random() * 0.28,
         gravity: ev.kind === 'parry' ? -4 : -13,
+      });
+    }
+
+    if (ev.kind === 'dash') {
+      // Blazing ignition burst of fire embers + additive light streaks + fiery twin shock ring!
+      this.spawnDashFireTrail(ev.x, Math.max(0.15, ev.y - 0.35), ev.dir, ev.color, true, false);
+      const fireCoreRing = new THREE.Mesh(
+        _ringGeo,
+        new THREE.MeshBasicMaterial({
+          color: '#fff7ed',
+          transparent: true,
+          opacity: 0.96,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        }),
+      );
+      fireCoreRing.position.set(ev.x, ev.y, 0.28);
+      fireCoreRing.rotation.y = Math.PI / 2;
+      fireCoreRing.scale.setScalar(0.28);
+      this.scene.add(fireCoreRing);
+      this.shockRings.push({
+        mesh: fireCoreRing,
+        life: 0,
+        maxLife: 0.24,
+        grow: 3.1,
       });
     }
 
@@ -585,7 +787,15 @@ export class FighterThreeRenderer {
 
     vis.root.position.set(f.x, 0, 0);
     const targetGroupYaw = f.facing === 1 ? Math.PI / 2 : -Math.PI / 2;
-    r.group.rotation.y = THREE.MathUtils.damp(r.group.rotation.y, targetGroupYaw, 22, dt);
+    r.group.rotation.y = THREE.MathUtils.damp(r.group.rotation.y, targetGroupYaw, 18, dt);
+
+    // Track smoothed horizontal velocity for fluid momentum lean & ice-skate-free stride cycle
+    vis.smoothVx = THREE.MathUtils.damp(vis.smoothVx, f.vx, 14, dt);
+    const facingVx = vis.smoothVx * f.facing;
+    const absVx = Math.abs(vis.smoothVx);
+    const speedBlend = Math.min(1, absVx / 5.2);
+    const strideDir = facingVx >= 0 ? 1 : -1;
+    vis.walkPhase += Math.max(0.8, absVx) * 2.15 * strideDir * dt;
 
     vis.shadowPlane.position.y = 0.025;
     vis.shadowPlane.scale.setScalar(Math.max(0.45, 1 - f.y * 0.14));
@@ -593,88 +803,117 @@ export class FighterThreeRenderer {
     const sp = SPIRITS[f.spiritId];
     const skin = sp.skins.find((k) => k.id === f.skinId) || sp.skins[0];
 
-    // Spawn smooth ghost trail during high-mobility dashes, slides & spirit bursts
+    // Spawn smooth zero-GC pooled ghost trail & fiery light ribbons during dashes, slides, air combos & specials
     vis.afterimageTimer -= dt;
-    const highSpeedMove =
+    const isDashLike =
       f.action === 'dash_fwd' ||
       f.action === 'dash_back' ||
       f.action === 'crouch_slide' ||
+      f.action === 'air_launcher';
+    const highSpeedMove =
+      isDashLike ||
       f.action === 'wall_jump' ||
+      f.action === 'air_combo_1' ||
+      f.action === 'air_combo_2' ||
+      f.action === 'air_combo_3' ||
+      f.action === 'air_slam' ||
       f.action === 'special1' ||
       f.action === 'special2' ||
       f.action === 'rage_art' ||
       f.action === 'team_combo';
     if (highSpeedMove && vis.afterimageTimer <= 0) {
-      vis.afterimageTimer = 0.05;
-      this.spawnAfterimage(f.x, f.y, skin.auraHex);
+      vis.afterimageTimer = isDashLike ? 0.042 : 0.055;
+      this.spawnAfterimage(f.x, f.y, isDashLike ? '#fb923c' : skin.auraHex);
+    }
+
+    // Continuous blazing fire embers & glowing light-ribbon streaks while dashing!
+    if (isDashLike) {
+      const prev = f.id === 'p1' ? this.dashTrailTimerP1 : this.dashTrailTimerP2;
+      const next = prev - dt;
+      if (next <= 0) {
+        this.spawnDashFireTrail(
+          f.x,
+          f.y,
+          Math.abs(f.vx) > 0.5 ? Math.sign(f.vx) : f.facing,
+          skin.auraHex,
+          false,
+          f.action === 'air_launcher',
+        );
+        if (f.id === 'p1') this.dashTrailTimerP1 = 0.018;
+        else this.dashTrailTimerP2 = 0.018;
+      } else {
+        if (f.id === 'p1') this.dashTrailTimerP1 = next;
+        else this.dashTrailTimerP2 = next;
+      }
     }
 
     const tgt = createNeutralPose();
-    tgt.bodyY = f.y;
-    const velRatio = Math.min(1.0, Math.abs(f.vx) * 0.08);
-    tgt.capePitch = 0.18 + velRatio * 1.1 + Math.sin(t * 6.4 + (f.id === 'p1' ? 0 : 2)) * 0.12;
-    tgt.capeLowerPitch = 0.22 + velRatio * 0.9 + Math.cos(t * 8.2 + (f.id === 'p1' ? 0 : 1.5)) * 0.16;
+    let bobTarget = 0;
+    const velRatio = Math.min(1.0, absVx * 0.085);
+    const momLean = THREE.MathUtils.clamp(facingVx * 0.028, -0.22, 0.26);
+    tgt.capePitch = 0.18 + velRatio * 1.15 + Math.sin(t * 6.4 + (f.id === 'p1' ? 0 : 2)) * 0.12;
+    tgt.capeLowerPitch = 0.22 + velRatio * 0.95 + Math.cos(t * 8.2 + (f.id === 'p1' ? 0 : 1.5)) * 0.16;
 
-    let dampLambda = 21;
+    let dampLambda = 16;
     let weaponScale = 1;
     const sideOffset = f.id === 'p1' ? 0 : 1.9;
 
     switch (f.action) {
       case 'idle': {
-        // Living, bouncy martial footwork & dynamic hip weight-shifting
-        const speed = f.spiritId === 'bayang' ? 10.2 : f.spiritId === 'benteng' ? 6.4 : 8.6;
+        // Living, breathing martial footwork & organic hip weight-shifting
+        const speed = f.spiritId === 'bayang' ? 9.2 : f.spiritId === 'benteng' ? 6.0 : 7.8;
         const bob = Math.sin(t * speed + sideOffset);
         const sway = Math.cos(t * (speed * 0.5) + sideOffset);
-        const microBounce = Math.sin(t * speed * 1.5 + sideOffset) * 0.035;
+        const microBounce = Math.sin(t * speed * 1.5 + sideOffset) * 0.032;
         const isCrouchStance = f.spiritId === 'bayang';
         const isFloatStance = f.spiritId === 'bara';
-        tgt.bodyY =
-          f.y +
-          (isFloatStance
-            ? 0.12 + Math.sin(t * 4.8) * 0.08
-            : isCrouchStance
-              ? -0.12 + Math.abs(bob) * 0.06
-              : Math.abs(bob) * 0.075);
-        tgt.bodyPitch = isCrouchStance ? 0.18 : 0.08;
-        tgt.bodyRoll = sway * 0.045;
-        tgt.torsoPitch = isCrouchStance ? 0.22 : f.spiritId === 'benteng' ? 0.05 : 0.1 + bob * 0.045;
-        tgt.torsoYaw = f.spiritId === 'panah' ? -0.48 + sway * 0.12 : -0.28 + sway * 0.16;
-        tgt.torsoRoll = sway * 0.055;
+        bobTarget = isFloatStance
+          ? 0.12 + Math.sin(t * 4.5) * 0.085
+          : isCrouchStance
+            ? -0.12 + Math.abs(bob) * 0.065
+            : Math.abs(bob) * 0.075;
+        tgt.bodyPitch = (isCrouchStance ? 0.17 : 0.07) + momLean * 0.65;
+        tgt.bodyRoll = sway * 0.05;
+        tgt.torsoPitch = (isCrouchStance ? 0.22 : f.spiritId === 'benteng' ? 0.05 : 0.1) + bob * 0.048;
+        tgt.torsoYaw = (f.spiritId === 'panah' ? -0.46 : -0.26) + sway * 0.16;
+        tgt.torsoRoll = sway * 0.06;
         tgt.headPitch = -0.07 + microBounce;
-        tgt.armLPitch = f.spiritId === 'benteng' ? -1.35 : f.spiritId === 'panah' ? -1.18 : -0.86 + bob * 0.12;
-        tgt.armLRoll = f.spiritId === 'benteng' ? -0.24 : 0.3 + sway * 0.05;
-        tgt.forearmLBend = f.spiritId === 'panah' ? -0.58 : -1.38 + sway * 0.14;
-        tgt.armRPitch = isFloatStance ? -0.96 + sway * 0.14 : -1.08 - bob * 0.12;
-        tgt.armRRoll = -0.3 - sway * 0.05;
-        tgt.forearmRBend = -1.48 - sway * 0.14;
-        tgt.legLPitch = isCrouchStance ? -0.6 + bob * 0.06 : -0.38 + bob * 0.08;
-        tgt.shinLBend = isCrouchStance ? 0.84 : 0.5 + bob * 0.06;
-        tgt.legRPitch = isCrouchStance ? 0.52 - bob * 0.06 : 0.38 - bob * 0.08;
-        tgt.shinRBend = isCrouchStance ? 0.7 : 0.44 - bob * 0.06;
-        dampLambda = 17;
+        tgt.armLPitch = f.spiritId === 'benteng' ? -1.35 : f.spiritId === 'panah' ? -1.18 : -0.84 + bob * 0.14;
+        tgt.armLRoll = f.spiritId === 'benteng' ? -0.22 : 0.3 + sway * 0.06;
+        tgt.forearmLBend = f.spiritId === 'panah' ? -0.58 : -1.34 + sway * 0.16;
+        tgt.armRPitch = isFloatStance ? -0.96 + sway * 0.14 : -1.06 - bob * 0.14;
+        tgt.armRRoll = -0.3 - sway * 0.06;
+        tgt.forearmRBend = -1.44 - sway * 0.16;
+        tgt.legLPitch = (isCrouchStance ? -0.58 : -0.36) + bob * 0.08;
+        tgt.shinLBend = (isCrouchStance ? 0.84 : 0.5) + bob * 0.07;
+        tgt.legRPitch = (isCrouchStance ? 0.5 : 0.36) - bob * 0.08;
+        tgt.shinRBend = (isCrouchStance ? 0.7 : 0.44) - bob * 0.07;
+        dampLambda = 13.5;
         break;
       }
       case 'walk_fwd':
       case 'walk_back': {
+        // True velocity-scaled stride cycle blended seamlessly with stance (no ice-skating!)
         const dir = f.action === 'walk_fwd' ? 1 : -1;
-        const cycle = t * 16.5 * dir + sideOffset;
-        const s = Math.sin(cycle);
-        const c = Math.cos(cycle);
-        tgt.bodyY = f.y + Math.abs(c) * 0.115;
-        tgt.bodyPitch = dir > 0 ? 0.16 : -0.08;
-        tgt.bodyRoll = s * 0.06;
-        tgt.torsoPitch = dir > 0 ? 0.22 : -0.06;
-        tgt.torsoYaw = s * 0.3;
-        tgt.torsoRoll = -s * 0.065;
-        tgt.legLPitch = s * 0.72 - 0.14;
-        tgt.shinLBend = Math.max(0.14, 0.5 - c * 0.48);
-        tgt.legRPitch = -s * 0.72 - 0.14;
-        tgt.shinRBend = Math.max(0.14, 0.5 + c * 0.48);
-        tgt.armLPitch = -0.95 - s * 0.46;
-        tgt.forearmLBend = -1.2;
-        tgt.armRPitch = -1.05 + s * 0.46;
-        tgt.forearmRBend = -1.2;
-        dampLambda = 24;
+        const s = Math.sin(vis.walkPhase);
+        const c = Math.cos(vis.walkPhase);
+        const stride = 0.28 + speedBlend * 0.72;
+        bobTarget = Math.abs(c) * 0.115 * stride;
+        tgt.bodyPitch = (dir > 0 ? 0.15 : -0.09) * stride + momLean * 0.5;
+        tgt.bodyRoll = s * 0.065 * stride;
+        tgt.torsoPitch = (dir > 0 ? 0.22 : -0.06) * stride;
+        tgt.torsoYaw = s * 0.34 * stride;
+        tgt.torsoRoll = -s * 0.07 * stride;
+        tgt.headPitch = -0.08 + Math.abs(c) * 0.05;
+        tgt.legLPitch = s * 0.78 * stride - 0.12;
+        tgt.shinLBend = Math.max(0.14, 0.48 - c * 0.52 * stride);
+        tgt.legRPitch = -s * 0.78 * stride - 0.12;
+        tgt.shinRBend = Math.max(0.14, 0.48 + c * 0.52 * stride);
+        tgt.armLPitch = -0.92 - s * 0.52 * stride;
+        tgt.forearmLBend = -1.12 + s * 0.24 * stride;
+        tgt.armRPitch = -1.02 + s * 0.52 * stride;
+        tgt.forearmRBend = -1.18 - s * 0.24 * stride;
+        dampLambda = 17;
         break;
       }
       case 'crouch': {
@@ -825,161 +1064,337 @@ export class FighterThreeRenderer {
       }
       case 'punch1': {
         const snap = whipSnap(prog);
-        tgt.torsoPitch = 0.18 * snap;
-        tgt.torsoYaw = 0.68 * snap;
-        tgt.torsoRoll = 0.08 * snap;
-        tgt.armLPitch = -1.78 * snap - 0.35;
-        tgt.forearmLBend = -0.12;
-        tgt.armRPitch = -0.95;
-        tgt.forearmRBend = -1.65;
-        tgt.legLPitch = -0.52;
-        tgt.shinLBend = 0.58;
-        tgt.legRPitch = 0.5;
-        tgt.slashOpacity = Math.max(0, snap) * 0.72;
-        tgt.slashRotX = 0.3;
-        tgt.slashRotZ = prog * 2.5;
-        tgt.slashScale = 0.9;
+        const v = f.attackVariant % 3;
+        if (v === 0) {
+          // Crisp snap lead jab with full hip torque
+          tgt.torsoPitch = 0.22 * snap;
+          tgt.torsoYaw = 0.82 * snap;
+          tgt.torsoRoll = 0.1 * snap;
+          tgt.armLPitch = -1.92 * snap - 0.25;
+          tgt.forearmLBend = -0.1;
+          tgt.armRPitch = -1.05;
+          tgt.forearmRBend = -1.65;
+          tgt.slashRotX = 0.25;
+          tgt.slashRotZ = prog * 3.1;
+        } else if (v === 1) {
+          // Whipping cross hook swinging across chest
+          tgt.torsoPitch = 0.28 * snap;
+          tgt.torsoYaw = -0.96 * snap;
+          tgt.torsoRoll = -0.18 * snap;
+          tgt.armRPitch = -1.72 * snap - 0.3;
+          tgt.armRRoll = -0.68 * snap;
+          tgt.forearmRBend = -0.82;
+          tgt.armLPitch = -0.65;
+          tgt.slashRotX = -0.22;
+          tgt.slashRotZ = -prog * 3.8;
+        } else {
+          // Rising close-range elbow slash
+          tgt.bodyY = f.y + Math.max(0, snap) * 0.12;
+          tgt.torsoPitch = -0.12 * snap;
+          tgt.torsoYaw = 0.72 * snap;
+          tgt.armLPitch = -2.28 * snap;
+          tgt.forearmLBend = -1.85;
+          tgt.armRPitch = 0.28;
+          tgt.slashRotX = 0.9;
+          tgt.slashRotZ = prog * 4.2;
+        }
+        tgt.legLPitch = -0.58;
+        tgt.shinLBend = 0.62;
+        tgt.legRPitch = 0.52;
+        tgt.slashOpacity = Math.max(0, snap) * 0.82;
+        tgt.slashScale = 0.98;
         dampLambda = 42;
         break;
       }
       case 'punch2': {
         const snap = whipSnap(prog);
-        tgt.torsoPitch = 0.32 * snap;
-        tgt.torsoYaw = -0.82 * snap;
-        tgt.torsoRoll = -0.1 * snap;
-        tgt.armRPitch = -1.98 * snap - 0.28;
-        tgt.forearmRBend = -0.1;
-        tgt.armLPitch = -0.45;
-        tgt.forearmLBend = -1.55;
-        tgt.legLPitch = 0.5;
-        tgt.legRPitch = -0.6;
-        tgt.shinRBend = 0.7;
-        weaponScale = 1 + Math.max(0, snap) * 1.25;
-        tgt.slashOpacity = Math.max(0, snap) * 0.9;
-        tgt.slashRotX = -0.4;
-        tgt.slashRotZ = -prog * 3.4;
-        tgt.slashScale = 1.12;
+        const v = f.attackVariant % 3;
+        if (v === 0) {
+          // High-torque right cross lunge
+          tgt.torsoPitch = 0.38 * snap;
+          tgt.torsoYaw = -0.98 * snap;
+          tgt.torsoRoll = -0.14 * snap;
+          tgt.armRPitch = -2.08 * snap - 0.2;
+          tgt.forearmRBend = -0.08;
+          tgt.armLPitch = -0.35;
+          tgt.forearmLBend = -1.5;
+          tgt.slashRotX = -0.45;
+          tgt.slashRotZ = -prog * 4.1;
+        } else if (v === 1) {
+          // Spinning backfist whip!
+          tgt.bodyYaw = prog * Math.PI * 1.9;
+          tgt.torsoPitch = 0.18 * snap;
+          tgt.torsoYaw = -0.55 * snap;
+          tgt.armRPitch = -1.65 * snap;
+          tgt.armRRoll = -0.95 * snap;
+          tgt.forearmRBend = -0.15;
+          tgt.armLPitch = -1.1;
+          tgt.slashRotX = 0.15;
+          tgt.slashRotZ = prog * 5.2;
+        } else {
+          // Explosive double-palm ki thrust
+          tgt.torsoPitch = 0.44 * snap;
+          tgt.armLPitch = -1.96 * snap;
+          tgt.armRPitch = -1.96 * snap;
+          tgt.forearmLBend = -0.12;
+          tgt.forearmRBend = -0.12;
+          tgt.slashRotX = Math.PI / 2;
+          tgt.slashRotZ = prog * 3.8;
+        }
+        tgt.legLPitch = 0.54;
+        tgt.legRPitch = -0.68;
+        tgt.shinRBend = 0.72;
+        weaponScale = 1 + Math.max(0, snap) * 1.45;
+        tgt.slashOpacity = Math.max(0, snap) * 0.94;
+        tgt.slashScale = 1.22;
         dampLambda = 42;
         break;
       }
       case 'punch3': {
         const snap = whipSnap(prog);
-        tgt.bodyY = f.y + Math.max(0, snap) * 0.28;
-        tgt.bodyYaw = prog * Math.PI * 2;
-        tgt.torsoPitch = 0.36 * snap;
-        tgt.armRPitch = -2.05 * snap;
-        tgt.forearmRBend = -0.08;
-        tgt.armLPitch = -1.3;
-        tgt.legLPitch = -0.6;
-        tgt.legRPitch = 0.6;
-        weaponScale = 1.25 + Math.max(0, snap) * 1.75;
+        const v = f.attackVariant % 3;
+        tgt.bodyY = f.y + Math.max(0, snap) * (v === 1 ? 0.65 : 0.34);
+        if (v === 1) {
+          // Leaping Superman Punch!
+          tgt.bodyPitch = 0.45 * snap;
+          tgt.torsoYaw = -0.82 * snap;
+          tgt.armRPitch = -2.28 * snap;
+          tgt.forearmRBend = -0.06;
+          tgt.armLPitch = 0.65;
+          tgt.legLPitch = -0.88;
+          tgt.shinLBend = 1.25;
+          tgt.legRPitch = 0.92;
+          tgt.shinRBend = 0.35;
+        } else {
+          // Full-360 Cyclone Lariat / Corkscrew Haymaker!
+          tgt.bodyYaw = prog * Math.PI * 2 * (v === 2 ? -1 : 1);
+          tgt.torsoPitch = 0.38 * snap;
+          tgt.armRPitch = -2.1 * snap;
+          tgt.armRRoll = -0.5 * snap;
+          tgt.forearmRBend = -0.06;
+          tgt.armLPitch = -1.25;
+          tgt.legLPitch = -0.68;
+          tgt.legRPitch = 0.68;
+        }
+        weaponScale = 1.35 + Math.max(0, snap) * 1.9;
         tgt.slashOpacity = Math.max(0, snap) * 0.98;
-        tgt.slashRotX = 0.12;
-        tgt.slashRotZ = prog * 5.6;
-        tgt.slashScale = 1.44;
+        tgt.slashRotX = 0.16;
+        tgt.slashRotZ = prog * 6.4;
+        tgt.slashScale = 1.56;
         dampLambda = 42;
         break;
       }
       case 'uppercut': {
         const snap = whipSnap(prog);
-        tgt.bodyY = f.y + Math.max(0, snap) * 0.62;
-        tgt.torsoPitch = -0.38 * snap;
-        tgt.torsoYaw = -0.55 * snap;
-        tgt.headPitch = -0.32;
-        tgt.armRPitch = -2.95 * snap;
-        tgt.forearmRBend = -0.28;
-        tgt.armLPitch = 0.45;
-        tgt.legLPitch = -0.82 * Math.max(0, snap);
-        tgt.shinLBend = 0.98;
-        weaponScale = 1.35 + Math.max(0, snap) * 1.4;
-        tgt.squashY = 1 + Math.max(0, snap) * 0.16;
-        tgt.slashOpacity = Math.max(0, snap) * 0.95;
+        tgt.bodyY = f.y + Math.max(0, snap) * 0.68;
+        tgt.torsoPitch = -0.44 * snap;
+        tgt.torsoYaw = -0.68 * snap;
+        tgt.headPitch = -0.34;
+        tgt.armRPitch = -3.05 * snap;
+        tgt.forearmRBend = -0.25;
+        tgt.armLPitch = 0.55;
+        tgt.legLPitch = -0.92 * Math.max(0, snap);
+        tgt.shinLBend = 1.05;
+        weaponScale = 1.45 + Math.max(0, snap) * 1.55;
+        tgt.squashY = 1 + Math.max(0, snap) * 0.18;
+        tgt.slashOpacity = Math.max(0, snap) * 0.96;
         tgt.slashRotX = Math.PI / 2;
-        tgt.slashRotZ = -prog * 3.8;
-        tgt.slashScale = 1.34;
+        tgt.slashRotZ = -prog * 4.5;
+        tgt.slashScale = 1.42;
         dampLambda = 42;
+        break;
+      }
+      case 'air_launcher': {
+        // Dramatic Coiled Crouch -> Soaring Rising Dragon Knee & Spiral Uppercut Chase!
+        const snap = whipSnap(prog);
+        tgt.bodyY = f.y + Math.max(0, snap) * 0.35;
+        tgt.bodyPitch = -0.26 * snap + (prog < 0.18 ? 0.32 : 0);
+        tgt.bodyYaw = prog * Math.PI * 1.25;
+        tgt.torsoPitch = -0.48 * snap;
+        tgt.torsoYaw = -0.78 * snap;
+        tgt.armRPitch = -3.12 * snap;
+        tgt.forearmRBend = -0.2;
+        tgt.armLPitch = -1.35 * snap;
+        tgt.legLPitch = -1.38 * Math.max(0, snap);
+        tgt.shinLBend = 1.48;
+        tgt.legRPitch = 0.42;
+        weaponScale = 1.7 + Math.max(0, snap) * 1.85;
+        tgt.squashY = 1 + Math.max(0, snap) * 0.2;
+        tgt.slashOpacity = Math.max(0, snap) * 0.98;
+        tgt.slashRotX = Math.PI / 2.2;
+        tgt.slashRotZ = prog * 7.2;
+        tgt.slashScale = 1.62;
+        dampLambda = 44;
+        break;
+      }
+      case 'air_combo_1': {
+        // Acrobatic Flying Knee Strike with Whipping Torso Twist
+        const snap = whipSnap(prog);
+        tgt.bodyPitch = 0.36 * snap;
+        tgt.torsoPitch = 0.22 * snap;
+        tgt.torsoYaw = 0.88 * snap;
+        tgt.legLPitch = -1.68 * snap;
+        tgt.shinLBend = 1.65;
+        tgt.legRPitch = 0.55;
+        tgt.shinRBend = 0.65;
+        tgt.armLPitch = -1.85 * snap;
+        tgt.forearmLBend = -0.25;
+        tgt.armRPitch = 0.45;
+        tgt.slashOpacity = Math.max(0, snap) * 0.94;
+        tgt.slashRotX = 0.48;
+        tgt.slashRotZ = prog * 5.6;
+        tgt.slashScale = 1.38;
+        dampLambda = 44;
+        break;
+      }
+      case 'air_combo_2': {
+        // Inverted Tornado Spinning Crescent Kick in Mid-Air!
+        const snap = whipSnap(prog);
+        tgt.bodyYaw = prog * Math.PI * 2;
+        tgt.bodyPitch = -0.45 * snap;
+        tgt.torsoRoll = -0.35 * snap;
+        tgt.legRPitch = -2.18 * snap;
+        tgt.shinRBend = 0.1;
+        tgt.legLPitch = -0.65;
+        tgt.shinLBend = 1.25;
+        tgt.armLPitch = -0.9;
+        tgt.armLRoll = 0.92;
+        tgt.armRPitch = -0.9;
+        tgt.armRRoll = -0.92;
+        tgt.slashOpacity = Math.max(0, snap) * 0.98;
+        tgt.slashRotX = 0.12;
+        tgt.slashRotZ = -prog * 7.4;
+        tgt.slashScale = 1.56;
+        dampLambda = 44;
+        break;
+      }
+      case 'air_combo_3': {
+        // Rapid 360° Cyclone Double-Slash Air Finisher!
+        const snap = whipSnap(prog);
+        tgt.bodyYaw = -prog * Math.PI * 2.5;
+        tgt.bodyPitch = 0.28 * Math.sin(prog * Math.PI * 2);
+        tgt.torsoPitch = 0.35 * snap;
+        tgt.legRPitch = -2.05 * snap;
+        tgt.legLPitch = -1.25 * snap;
+        tgt.shinRBend = 0.08;
+        tgt.shinLBend = 1.35;
+        tgt.armLPitch = -2.0 * snap;
+        tgt.armRPitch = -2.0 * snap;
+        weaponScale = 1.65 + Math.max(0, snap) * 1.9;
+        tgt.slashOpacity = Math.max(0, snap);
+        tgt.slashRotX = Math.PI / 2.6;
+        tgt.slashRotZ = prog * 8.6;
+        tgt.slashScale = 1.72;
+        dampLambda = 44;
         break;
       }
       case 'kick_high':
       case 'kick_air': {
         const snap = whipSnap(prog);
-        tgt.torsoPitch = -0.46 * snap;
-        tgt.torsoYaw = 0.74 * snap;
-        tgt.torsoRoll = -0.18 * snap;
-        tgt.legRPitch = -1.95 * snap;
-        tgt.shinRBend = prog < 0.25 ? 1.5 : 0.1;
-        tgt.legLPitch = 0.28;
-        tgt.shinLBend = 0.28;
+        const v = f.attackVariant % 3;
+        if (v === 1) {
+          // Devastating Overhead Axe Kick Drop!
+          tgt.bodyY = f.y + Math.max(0, snap) * 0.26;
+          tgt.torsoPitch = -0.35 * snap + (prog > 0.45 ? 0.55 : 0);
+          tgt.legRPitch = prog < 0.45 ? -2.45 * snap : -1.45;
+          tgt.shinRBend = 0.06;
+          tgt.legLPitch = 0.32;
+          tgt.slashRotX = Math.PI / 2.05;
+          tgt.slashRotZ = prog * 5.2;
+        } else if (v === 2) {
+          // Spinning Hook Tornado Kick!
+          tgt.bodyYaw = prog * Math.PI * 2;
+          tgt.torsoPitch = -0.42 * snap;
+          tgt.torsoRoll = -0.26 * snap;
+          tgt.legRPitch = -2.08 * snap;
+          tgt.shinRBend = prog < 0.25 ? 1.45 : 0.08;
+          tgt.legLPitch = 0.25;
+          tgt.slashRotX = 0.2;
+          tgt.slashRotZ = -prog * 6.4;
+        } else {
+          // Explosive High Roundhouse Whip!
+          tgt.torsoPitch = -0.52 * snap;
+          tgt.torsoYaw = 0.88 * snap;
+          tgt.torsoRoll = -0.24 * snap;
+          tgt.legRPitch = -2.1 * snap;
+          tgt.shinRBend = prog < 0.22 ? 1.55 : 0.08;
+          tgt.legLPitch = 0.3;
+          tgt.shinLBend = 0.28;
+          tgt.slashRotX = 0.55;
+          tgt.slashRotZ = prog * 5.0;
+        }
         tgt.armLPitch = -0.82;
-        tgt.armLRoll = 0.72;
+        tgt.armLRoll = 0.78;
         tgt.armRPitch = -0.82;
-        tgt.armRRoll = -0.72;
-        tgt.slashOpacity = Math.max(0, snap) * 0.92;
-        tgt.slashRotX = 0.55;
-        tgt.slashRotZ = prog * 4.5;
-        tgt.slashScale = 1.28;
-        dampLambda = 40;
+        tgt.armRRoll = -0.78;
+        tgt.slashOpacity = Math.max(0, snap) * 0.94;
+        tgt.slashScale = 1.38;
+        dampLambda = 42;
         break;
       }
       case 'kick_low': {
         const snap = whipSnap(prog);
-        tgt.bodyY = Math.max(0, f.y) - 0.54 * Math.max(0, snap);
-        tgt.torsoPitch = -0.42 * snap;
-        tgt.bodyYaw = -prog * Math.PI * 1.85;
-        tgt.legRPitch = -1.65 * snap;
-        tgt.shinRBend = 0.12;
-        tgt.legLPitch = -0.98;
-        tgt.shinLBend = 1.5;
-        tgt.slashOpacity = Math.max(0, snap) * 0.86;
+        const v = f.attackVariant % 2;
+        tgt.bodyY = Math.max(0, f.y) - 0.56 * Math.max(0, snap);
+        tgt.torsoPitch = -0.46 * snap;
+        tgt.bodyYaw = (v === 0 ? -1 : 1) * prog * Math.PI * 1.9;
+        tgt.legRPitch = -1.78 * snap;
+        tgt.shinRBend = 0.08;
+        tgt.legLPitch = -1.04;
+        tgt.shinLBend = 1.52;
+        tgt.slashOpacity = Math.max(0, snap) * 0.9;
         tgt.slashRotX = Math.PI / 2.2;
-        tgt.slashRotZ = -prog * 4.8;
-        tgt.slashScale = 1.2;
-        dampLambda = 38;
+        tgt.slashRotZ = (v === 0 ? -1 : 1) * prog * 5.4;
+        tgt.slashScale = 1.28;
+        dampLambda = 40;
         break;
       }
       case 'air_slam': {
+        // Somersault Meteor Heel Drop Finisher!
         const snap = whipSnap(prog);
-        tgt.bodyPitch = 0.68 * snap;
-        tgt.torsoPitch = 0.52 * snap;
-        tgt.armLPitch = -2.35 * snap;
-        tgt.armRPitch = -2.35 * snap;
-        tgt.forearmLBend = -0.22;
-        tgt.forearmRBend = -0.22;
-        tgt.legLPitch = 0.58;
-        tgt.shinLBend = 0.95;
-        weaponScale = 1.4 + Math.max(0, snap) * 1.45;
-        tgt.slashOpacity = Math.max(0, snap) * 0.92;
+        tgt.bodyPitch = prog * Math.PI * 1.65;
+        tgt.torsoPitch = 0.56 * snap;
+        tgt.armLPitch = -2.45 * snap;
+        tgt.armRPitch = -2.45 * snap;
+        tgt.forearmLBend = -0.2;
+        tgt.forearmRBend = -0.2;
+        tgt.legRPitch = -1.65 * snap;
+        tgt.shinRBend = 0.1;
+        tgt.legLPitch = 0.65;
+        tgt.shinLBend = 1.05;
+        weaponScale = 1.55 + Math.max(0, snap) * 1.65;
+        tgt.slashOpacity = Math.max(0, snap) * 0.96;
         tgt.slashRotX = Math.PI / 2.4;
-        tgt.slashRotZ = prog * 4.1;
-        tgt.slashScale = 1.35;
-        dampLambda = 40;
+        tgt.slashRotZ = prog * 5.2;
+        tgt.slashScale = 1.52;
+        dampLambda = 42;
         break;
       }
       case 'special_ready': {
         const pulse = Math.sin(t * 28) * 0.09;
         tgt.bodyY = Math.max(0, f.y) - 0.16 + Math.abs(pulse) * 0.38;
-        tgt.torsoPitch = -0.26;
-        tgt.torsoYaw = -0.88;
-        tgt.torsoRoll = 0.12;
+        tgt.torsoPitch = -0.28;
+        tgt.torsoYaw = f.attackVariant % 2 === 0 ? -0.92 : 0.92;
+        tgt.torsoRoll = 0.14;
         tgt.headPitch = 0.18;
-        tgt.armRPitch = -1.42 + pulse;
-        tgt.armRRoll = -0.82;
+        tgt.armRPitch = -1.48 + pulse;
+        tgt.armRRoll = -0.84;
         tgt.forearmRBend = -1.55;
-        tgt.armLPitch = -1.92;
-        tgt.armLRoll = 0.68;
+        tgt.armLPitch = -1.96;
+        tgt.armLRoll = 0.72;
         tgt.forearmLBend = -0.35;
-        tgt.legLPitch = -0.72;
-        tgt.shinLBend = 1.0;
-        tgt.legRPitch = 0.64;
+        tgt.legLPitch = -0.74;
+        tgt.shinLBend = 1.02;
+        tgt.legRPitch = 0.66;
         tgt.shinRBend = 0.58;
-        tgt.capePitch = 0.78 + Math.sin(t * 22) * 0.18;
-        tgt.capeLowerPitch = 0.72;
-        tgt.squashY = 0.89 + prog * 0.14;
-        weaponScale = 2.1 + Math.sin(t * 32) * 0.45;
-        tgt.slashOpacity = 0.54 * Math.sin(prog * Math.PI);
+        tgt.capePitch = 0.85 + Math.sin(t * 22) * 0.2;
+        tgt.capeLowerPitch = 0.76;
+        tgt.squashY = 0.88 + prog * 0.16;
+        weaponScale = 2.2 + Math.sin(t * 32) * 0.45;
+        tgt.slashOpacity = 0.58 * Math.sin(prog * Math.PI);
         tgt.slashRotX = Math.PI / 2;
-        tgt.slashRotZ = prog * 6.8;
-        tgt.slashScale = 1.5 - prog * 0.35;
+        tgt.slashRotZ = prog * 7.2;
+        tgt.slashScale = 1.55 - prog * 0.32;
         dampLambda = 34;
         break;
       }
@@ -1007,36 +1422,87 @@ export class FighterThreeRenderer {
       case 'special1':
       case 'special2': {
         const snap = whipSnap(prog);
-        tgt.torsoPitch = f.action === 'special2' ? -0.32 * snap : 0.4 * snap;
-        tgt.torsoYaw = -0.52 * snap;
-        tgt.armLPitch = -1.82 * snap;
-        tgt.armRPitch = -2.25 * snap;
-        tgt.forearmLBend = -0.32;
+        const isS2 = f.action === 'special2';
+        if (f.spiritId === 'bayang') {
+          tgt.bodyYaw = (isS2 ? -1 : 1) * prog * Math.PI * 2;
+          tgt.bodyPitch = 0.32 * snap;
+          tgt.torsoPitch = 0.38 * snap;
+          tgt.armLPitch = -1.88 * snap;
+          tgt.armLRoll = 0.72 * snap;
+          tgt.armRPitch = -1.88 * snap;
+          tgt.armRRoll = -0.72 * snap;
+        } else if (f.spiritId === 'panah') {
+          tgt.bodyY = f.y + (isS2 ? Math.sin(prog * Math.PI) * 0.85 : 0.15);
+          tgt.torsoYaw = -0.92 * (1 - prog) + 0.32;
+          tgt.armLPitch = -1.65;
+          tgt.armRPitch = -1.52;
+          tgt.forearmRBend = prog < 0.35 ? -1.45 : -0.15;
+          tgt.legLPitch = -0.78;
+          tgt.legRPitch = 0.78;
+        } else if (f.spiritId === 'bara') {
+          tgt.bodyY = f.y + Math.sin(prog * Math.PI) * 0.92;
+          tgt.torsoPitch = -0.25 + 0.62 * snap;
+          tgt.armLPitch = -2.42 * snap;
+          tgt.armRPitch = -2.42 * snap;
+        } else if (f.spiritId === 'benteng') {
+          tgt.bodyY = f.y + Math.sin(prog * Math.PI) * (isS2 ? 0.68 : 0.25);
+          tgt.torsoPitch = prog < 0.3 ? -0.42 : 0.62 * snap;
+          tgt.armLPitch = prog < 0.3 ? -2.75 : -1.55;
+          tgt.armRPitch = prog < 0.3 ? -2.75 : -1.55;
+        } else {
+          // Guruh: dynamic thunder rush-barrage combo!
+          tgt.torsoPitch = isS2 ? -0.38 * snap : 0.44 * snap;
+          tgt.torsoYaw = Math.sin(prog * Math.PI * 5) * 0.68;
+          tgt.armLPitch = -1.95 - Math.sin(prog * Math.PI * 6) * 0.48;
+          tgt.armRPitch = -1.95 + Math.sin(prog * Math.PI * 6) * 0.48;
+        }
+        tgt.forearmLBend = -0.28;
         tgt.forearmRBend = -0.18;
-        tgt.legLPitch = -0.62;
-        tgt.shinLBend = 0.76;
-        weaponScale = 1.5 + Math.max(0, snap) * 1.6;
+        tgt.legLPitch = -0.68;
+        tgt.shinLBend = 0.82;
+        weaponScale = 1.65 + Math.max(0, snap) * 1.75;
         tgt.slashOpacity = Math.max(0, snap);
-        tgt.slashRotX = f.action === 'special2' ? Math.PI / 2 : 0.25;
-        tgt.slashRotZ = prog * 6.4;
-        tgt.slashScale = 1.62;
-        dampLambda = 38;
+        tgt.slashRotX = isS2 ? Math.PI / 2 : 0.28;
+        tgt.slashRotZ = prog * 7.4;
+        tgt.slashScale = 1.72;
+        dampLambda = 40;
         break;
       }
       case 'rage_art': {
+        // Multi-phase Ultimate Rage Art choreography!
         const snap = Math.sin(Math.min(1, prog * 1.25) * Math.PI);
-        tgt.torsoPitch = 0.2 + 0.42 * snap;
-        tgt.torsoYaw = prog < 0.35 ? -0.55 : 0.48;
-        tgt.armLPitch = prog < 0.42 ? -2.65 : -1.92;
-        tgt.armRPitch = prog < 0.42 ? -2.65 : -2.12;
-        tgt.forearmLBend = -0.22;
+        if (prog < 0.26) {
+          const k = prog / 0.26;
+          tgt.bodyY = f.y + k * 0.65;
+          tgt.torsoPitch = -0.42 * k;
+          tgt.torsoYaw = -0.78 * k;
+          tgt.armLPitch = -2.8 * k;
+          tgt.armRPitch = -2.8 * k;
+          tgt.armLRoll = 0.68 * k;
+          tgt.armRRoll = -0.68 * k;
+        } else if (prog < 0.72) {
+          const local = (prog - 0.26) / 0.46;
+          tgt.bodyY = f.y + 0.65 - local * 0.45;
+          tgt.bodyYaw = Math.sin(local * Math.PI * 2) * 0.65;
+          tgt.torsoPitch = 0.48;
+          tgt.torsoYaw = Math.sin(local * Math.PI * 6) * 0.72;
+          tgt.armLPitch = -2.05 - Math.sin(local * Math.PI * 8) * 0.55;
+          tgt.armRPitch = -2.05 + Math.sin(local * Math.PI * 8) * 0.55;
+        } else {
+          const k = (prog - 0.72) / 0.28;
+          tgt.torsoPitch = 0.55 - k * 0.3;
+          tgt.torsoYaw = 0.68 * (1 - k);
+          tgt.armLPitch = -1.6 + k * 0.7;
+          tgt.armRPitch = -2.5 + k * 1.1;
+        }
+        tgt.forearmLBend = -0.2;
         tgt.forearmRBend = -0.18;
-        weaponScale = 1.9 + snap * 2.1;
+        weaponScale = 2.1 + snap * 2.2;
         tgt.slashOpacity = snap;
-        tgt.slashRotX = 0.35;
-        tgt.slashRotZ = prog * 8.4;
-        tgt.slashScale = 1.96;
-        dampLambda = 34;
+        tgt.slashRotX = 0.38;
+        tgt.slashRotZ = prog * 9.8;
+        tgt.slashScale = 2.12;
+        dampLambda = 38;
         break;
       }
       case 'team_combo': {
@@ -1069,15 +1535,18 @@ export class FighterThreeRenderer {
       }
       case 'hitstun':
       case 'hitstun_crouch': {
-        tgt.torsoPitch = -0.48;
-        tgt.headPitch = -0.44;
-        tgt.armLPitch = -0.58;
-        tgt.armLRoll = 0.7;
-        tgt.armRPitch = -0.48;
-        tgt.armRRoll = -0.7;
+        const recoil = Math.sin(Math.min(1, f.hitFlash * 1.4) * Math.PI * 0.5);
+        const shake = Math.sin(t * 42) * 0.06 * Math.max(0.2, f.hitFlash);
+        tgt.torsoPitch = -0.34 - recoil * 0.28 + shake;
+        tgt.torsoYaw = 0.22 * recoil;
+        tgt.headPitch = -0.32 - recoil * 0.24;
+        tgt.armLPitch = -0.52;
+        tgt.armLRoll = 0.72 + recoil * 0.16;
+        tgt.armRPitch = -0.44;
+        tgt.armRRoll = -0.72 - recoil * 0.16;
         tgt.legLPitch = -0.38;
         tgt.shinLBend = 0.68;
-        dampLambda = 36;
+        dampLambda = 24;
         break;
       }
       case 'launched': {
@@ -1088,7 +1557,7 @@ export class FighterThreeRenderer {
         tgt.shinLBend = 0.88;
         tgt.legRPitch = 0.38;
         tgt.shinRBend = 0.68;
-        dampLambda = 26;
+        dampLambda = 18;
         break;
       }
       case 'wall_splat': {
@@ -1096,7 +1565,7 @@ export class FighterThreeRenderer {
         tgt.bodyY = Math.max(0.85, f.y);
         tgt.armLRoll = 1.18;
         tgt.armRRoll = -1.18;
-        dampLambda = 32;
+        dampLambda = 24;
         break;
       }
       case 'knockdown':
@@ -1105,71 +1574,97 @@ export class FighterThreeRenderer {
         tgt.bodyPitch = -Math.PI / 2;
         tgt.armLRoll = 0.68;
         tgt.armRRoll = -0.68;
-        dampLambda = 24;
+        dampLambda = 18;
         break;
       }
       case 'wakeup': {
         tgt.bodyY = prog * 0.1;
         tgt.bodyPitch = -(1 - prog) * (Math.PI / 2);
         tgt.shinLBend = 0.95 * (1 - prog);
-        dampLambda = 22;
+        dampLambda = 18;
         break;
       }
       case 'victory': {
-        tgt.bodyY = f.y + Math.sin(t * 5) * 0.05;
+        bobTarget = Math.sin(t * 5) * 0.055;
         tgt.torsoYaw = -0.42;
         tgt.armRPitch = -2.6;
         tgt.forearmRBend = -0.28;
         tgt.armLPitch = -0.52;
         tgt.forearmLBend = -1.1;
         tgt.capePitch = 0.48 + Math.sin(t * 5.8) * 0.16;
-        dampLambda = 14;
+        dampLambda = 12;
         break;
       }
     }
 
-    // Apply natural knee-bend landing compression & rebound right after touching down!
+    // Separate crisp physical altitude (f.y) from smoothly damped procedural bounce/crouch/landing offsets
+    if (f.action === 'idle' || f.action === 'walk_fwd' || f.action === 'walk_back' || f.action === 'victory') {
+      tgt.bodyY = f.y + bobTarget;
+    }
+
+    // Apply natural knee-bend landing compression & elastic rebound right after touching down!
     if (f.justLanded > 0 && f.y <= 0.02 && !highSpeedMove) {
       const landFactor = Math.sin((f.justLanded / 0.22) * Math.PI);
-      tgt.bodyY -= 0.18 * landFactor;
-      tgt.torsoPitch += 0.18 * landFactor;
-      tgt.shinLBend += 0.45 * landFactor;
-      tgt.shinRBend += 0.45 * landFactor;
-      tgt.squashY = Math.min(tgt.squashY, 1 - 0.16 * landFactor);
+      bobTarget -= 0.19 * landFactor;
+      tgt.bodyY -= 0.19 * landFactor;
+      tgt.torsoPitch += 0.2 * landFactor;
+      tgt.shinLBend += 0.48 * landFactor;
+      tgt.shinRBend += 0.48 * landFactor;
+      tgt.squashY = Math.min(tgt.squashY, 1 - 0.17 * landFactor);
     }
 
     const p = vis.pose;
-    p.bodyY = THREE.MathUtils.damp(p.bodyY, tgt.bodyY, 28, dt);
+    // Soften overly rigid attack damping (max ~27) + tiered overlapping motion for real martial-arts whip!
+    const coreLambda = Math.min(26, Math.max(11, dampLambda * 0.78));
+    const limbLambda = Math.min(28, Math.max(13, dampLambda * 0.86));
+    const extLambda = Math.min(22, Math.max(10, dampLambda * 0.64));
+
+    const targetBob = tgt.bodyY - f.y;
+    vis.bobOffset = THREE.MathUtils.damp(vis.bobOffset, targetBob, 20, dt);
+    p.bodyY = f.y + vis.bobOffset;
     p.bodyPitch =
-      f.action === 'wall_jump' || (f.action === 'jump' && f.airJumpsLeft === 0)
+      f.action === 'wall_jump' ||
+      f.action === 'air_slam' ||
+      (f.action === 'jump' && f.airJumpsLeft === 0)
         ? tgt.bodyPitch
-        : THREE.MathUtils.damp(p.bodyPitch, tgt.bodyPitch, dampLambda, dt);
+        : THREE.MathUtils.damp(p.bodyPitch, tgt.bodyPitch, coreLambda, dt);
     p.bodyYaw =
-      f.action === 'punch3' || f.action === 'kick_low'
+      f.action === 'punch3' ||
+      f.action === 'punch2' ||
+      f.action === 'kick_low' ||
+      f.action === 'kick_high' ||
+      f.action === 'kick_air' ||
+      f.action === 'air_launcher' ||
+      f.action === 'air_combo_2' ||
+      f.action === 'air_combo_3' ||
+      f.action === 'special1' ||
+      f.action === 'special2'
         ? tgt.bodyYaw
-        : THREE.MathUtils.damp(p.bodyYaw, tgt.bodyYaw, dampLambda, dt);
-    p.bodyRoll = THREE.MathUtils.damp(p.bodyRoll, tgt.bodyRoll, dampLambda, dt);
-    p.torsoPitch = THREE.MathUtils.damp(p.torsoPitch, tgt.torsoPitch, dampLambda, dt);
-    p.torsoYaw = THREE.MathUtils.damp(p.torsoYaw, tgt.torsoYaw, dampLambda, dt);
-    p.torsoRoll = THREE.MathUtils.damp(p.torsoRoll, tgt.torsoRoll, dampLambda, dt);
-    p.headPitch = THREE.MathUtils.damp(p.headPitch, tgt.headPitch, dampLambda, dt);
-    p.armLPitch = THREE.MathUtils.damp(p.armLPitch, tgt.armLPitch, dampLambda, dt);
-    p.armLRoll = THREE.MathUtils.damp(p.armLRoll, tgt.armLRoll, dampLambda, dt);
-    p.forearmLBend = THREE.MathUtils.damp(p.forearmLBend, tgt.forearmLBend, dampLambda, dt);
-    p.armRPitch = THREE.MathUtils.damp(p.armRPitch, tgt.armRPitch, dampLambda, dt);
-    p.armRRoll = THREE.MathUtils.damp(p.armRRoll, tgt.armRRoll, dampLambda, dt);
-    p.forearmRBend = THREE.MathUtils.damp(p.forearmRBend, tgt.forearmRBend, dampLambda, dt);
-    p.legLPitch = THREE.MathUtils.damp(p.legLPitch, tgt.legLPitch, dampLambda, dt);
-    p.legLRoll = THREE.MathUtils.damp(p.legLRoll, tgt.legLRoll, dampLambda, dt);
-    p.shinLBend = THREE.MathUtils.damp(p.shinLBend, tgt.shinLBend, dampLambda, dt);
-    p.legRPitch = THREE.MathUtils.damp(p.legRPitch, tgt.legRPitch, dampLambda, dt);
-    p.legRRoll = THREE.MathUtils.damp(p.legRRoll, tgt.legRRoll, dampLambda, dt);
-    p.shinRBend = THREE.MathUtils.damp(p.shinRBend, tgt.shinRBend, dampLambda, dt);
-    p.capePitch = THREE.MathUtils.damp(p.capePitch, tgt.capePitch, 16, dt);
-    p.capeLowerPitch = THREE.MathUtils.damp(p.capeLowerPitch, tgt.capeLowerPitch, 14, dt);
-    p.squashY = THREE.MathUtils.damp(p.squashY, tgt.squashY, 22, dt);
-    p.slashOpacity = THREE.MathUtils.damp(p.slashOpacity, tgt.slashOpacity, 28, dt);
-    p.slashScale = THREE.MathUtils.damp(p.slashScale, tgt.slashScale, 28, dt);
+        : THREE.MathUtils.damp(p.bodyYaw, tgt.bodyYaw, coreLambda, dt);
+    p.bodyRoll = THREE.MathUtils.damp(p.bodyRoll, tgt.bodyRoll, coreLambda, dt);
+    p.torsoPitch = THREE.MathUtils.damp(p.torsoPitch, tgt.torsoPitch, coreLambda, dt);
+    p.torsoYaw = THREE.MathUtils.damp(p.torsoYaw, tgt.torsoYaw, coreLambda, dt);
+    p.torsoRoll = THREE.MathUtils.damp(p.torsoRoll, tgt.torsoRoll, coreLambda, dt);
+    p.headPitch = THREE.MathUtils.damp(p.headPitch, tgt.headPitch, extLambda, dt);
+    p.armLPitch = THREE.MathUtils.damp(p.armLPitch, tgt.armLPitch, limbLambda, dt);
+    p.armLRoll = THREE.MathUtils.damp(p.armLRoll, tgt.armLRoll, limbLambda, dt);
+    p.forearmLBend = THREE.MathUtils.damp(p.forearmLBend, tgt.forearmLBend, extLambda, dt);
+    p.armRPitch = THREE.MathUtils.damp(p.armRPitch, tgt.armRPitch, limbLambda, dt);
+    p.armRRoll = THREE.MathUtils.damp(p.armRRoll, tgt.armRRoll, limbLambda, dt);
+    p.forearmRBend = THREE.MathUtils.damp(p.forearmRBend, tgt.forearmRBend, extLambda, dt);
+    p.legLPitch = THREE.MathUtils.damp(p.legLPitch, tgt.legLPitch, limbLambda, dt);
+    p.legLRoll = THREE.MathUtils.damp(p.legLRoll, tgt.legLRoll, limbLambda, dt);
+    p.shinLBend = THREE.MathUtils.damp(p.shinLBend, tgt.shinLBend, extLambda, dt);
+    p.legRPitch = THREE.MathUtils.damp(p.legRPitch, tgt.legRPitch, limbLambda, dt);
+    p.legRRoll = THREE.MathUtils.damp(p.legRRoll, tgt.legRRoll, limbLambda, dt);
+    p.shinRBend = THREE.MathUtils.damp(p.shinRBend, tgt.shinRBend, extLambda, dt);
+    p.capePitch = THREE.MathUtils.damp(p.capePitch, tgt.capePitch, 11, dt);
+    p.capeLowerPitch = THREE.MathUtils.damp(p.capeLowerPitch, tgt.capeLowerPitch, 9.5, dt);
+    p.squashY = THREE.MathUtils.damp(p.squashY, tgt.squashY, 18, dt);
+    p.slashOpacity = THREE.MathUtils.damp(p.slashOpacity, tgt.slashOpacity, 22, dt);
+    p.slashScale = THREE.MathUtils.damp(p.slashScale, tgt.slashScale, 22, dt);
+    p.slashRotX = THREE.MathUtils.damp(p.slashRotX, tgt.slashRotX, 24, dt);
+    p.slashRotZ = THREE.MathUtils.damp(p.slashRotZ, tgt.slashRotZ, 26, dt);
 
     const hitRecoilJitter = f.hitFlash > 0.12 ? Math.sin(t * 95) * 0.095 * f.hitFlash : 0;
     bp.position.set(hitRecoilJitter, p.bodyY, 0);
@@ -1201,7 +1696,7 @@ export class FighterThreeRenderer {
 
     if (r.slashArc) {
       r.slashArc.visible = p.slashOpacity > 0.04;
-      r.slashArc.rotation.set(tgt.slashRotX, 0, tgt.slashRotZ);
+      r.slashArc.rotation.set(p.slashRotX, 0, p.slashRotZ);
       r.slashArc.scale.setScalar(p.slashScale);
       (r.slashArc.material as THREE.MeshBasicMaterial).opacity = p.slashOpacity;
     }
@@ -1307,6 +1802,10 @@ export class FighterThreeRenderer {
         skillSlot: activeSummon ? f.standSlot : finisherEcho ? 1 : 0,
         skillKind,
         actionHint: hint,
+        spiritId: f.spiritId,
+        actionProgress: prog,
+        attackVariant: f.attackVariant,
+        isAirborne: f.y > 0.35,
       });
     } else {
       stand.group.visible = false;
@@ -1386,7 +1885,7 @@ export class FighterThreeRenderer {
   private startLoop(): void {
     const tick = () => {
       if (this.disposed) return;
-      const dt = Math.min(0.05, this.clock.getDelta());
+      const dt = Math.min(0.033, Math.max(0.001, this.clock.getDelta()));
       const elapsed = this.clock.elapsedTime;
       const snap = this.latestSnapshot;
 
@@ -1406,34 +1905,66 @@ export class FighterThreeRenderer {
         lmat.opacity = 0.58 + Math.sin(elapsed * 2.2) * 0.16;
       }
 
-      this.ambientEmberTimer -= dt;
-      if (this.ambientEmberTimer <= 0 && this.particles.length < 70) {
-        const sh = this.stageHandles;
-        const isRain = Boolean(sh && sh.emberVyMin < 0);
-        this.ambientEmberTimer = isRain ? 0.075 : 0.11;
+      // Zero-GC pooled ambient embers / rain (never allocates or disposes materials in loop!)
+      const sh = this.stageHandles;
+      const isRain = Boolean(sh && sh.emberVyMin < 0);
+      if (this.ambientPool.length === 0) {
         const c1 = sh ? sh.emberColors[0] : '#ef4444';
         const c2 = sh ? sh.emberColors[1] : '#f59e0b';
-        const m = new THREE.Mesh(
-          _emberGeo,
-          new THREE.MeshBasicMaterial({ color: Math.random() > 0.38 ? c1 : c2 }),
-        );
-        m.position.set(
-          (Math.random() - 0.5) * 18,
-          isRain ? 9.5 : 0.1,
-          -3.5 + (Math.random() - 0.5) * 5,
-        );
-        if (isRain) m.scale.set(0.28, 3.2, 0.28);
-        else m.scale.setScalar(0.55 + Math.random() * 0.6);
-        this.scene.add(m);
-        this.particles.push({
-          mesh: m,
-          vx: isRain ? -0.45 : (Math.random() - 0.5) * 0.8,
-          vy: sh ? sh.emberVyMin + Math.random() * sh.emberVySpan : 1.4 + Math.random() * 2.1,
-          vz: (Math.random() - 0.5) * 0.4,
-          life: 0,
-          maxLife: isRain ? 1.8 + Math.random() * 0.6 : 2.2 + Math.random() * 1.4,
-          gravity: sh ? sh.emberGravity : 0,
-        });
+        const poolCount = 26;
+        for (let i = 0; i < poolCount; i++) {
+          const mat = this.getSharedParticleMat(i % 3 === 0 ? c2 : c1);
+          const m = new THREE.Mesh(_emberGeo, mat);
+          m.visible = false;
+          this.scene.add(m);
+          this.ambientPool.push({
+            mesh: m,
+            vx: 0,
+            vy: 0,
+            vz: 0,
+            life: 99,
+            maxLife: 1,
+            gravity: sh ? sh.emberGravity : 0,
+          });
+        }
+      }
+      this.ambientEmberTimer -= dt;
+      if (this.ambientEmberTimer <= 0) {
+        this.ambientEmberTimer = isRain ? 0.08 : 0.12;
+        const slot = this.ambientPool.find((pt) => pt.life >= pt.maxLife);
+        if (slot) {
+          slot.life = 0;
+          slot.maxLife = isRain ? 1.8 + Math.random() * 0.55 : 2.1 + Math.random() * 1.3;
+          slot.vx = isRain ? -0.45 : (Math.random() - 0.5) * 0.8;
+          slot.vy = sh ? sh.emberVyMin + Math.random() * sh.emberVySpan : 1.4 + Math.random() * 2.1;
+          slot.vz = (Math.random() - 0.5) * 0.4;
+          slot.gravity = sh ? sh.emberGravity : 0;
+          slot.mesh.position.set(
+            (Math.random() - 0.5) * 18,
+            isRain ? 9.5 : 0.1,
+            -3.5 + (Math.random() - 0.5) * 5,
+          );
+          if (isRain) slot.mesh.scale.set(0.28, 3.2, 0.28);
+          else slot.mesh.scale.setScalar(0.55 + Math.random() * 0.6);
+          slot.mesh.visible = true;
+        }
+      }
+      for (let i = 0; i < this.ambientPool.length; i++) {
+        const p = this.ambientPool[i];
+        if (p.life >= p.maxLife) continue;
+        p.life += dt;
+        if (p.life >= p.maxLife) {
+          p.mesh.visible = false;
+          continue;
+        }
+        p.vy += p.gravity * dt;
+        p.mesh.position.x += p.vx * dt;
+        p.mesh.position.y += p.vy * dt;
+        p.mesh.position.z += p.vz * dt;
+        if (!isRain) {
+          const alpha = 1 - p.life / p.maxLife;
+          p.mesh.scale.setScalar(Math.max(0.05, alpha));
+        }
       }
 
       if (snap) {
@@ -1518,33 +2049,124 @@ export class FighterThreeRenderer {
         });
         if (this.handledImpacts.size > 120) this.handledImpacts.clear();
 
-        // Dynamic Tekken 8 Broadcast Fighting Camera with Smooth 3D Orbit Sway
+        // Dynamic Arena Camera:
+        // - 'auto' (default): starts behind P1, sweeps to side view on close clash, returns behind P1 when moving apart
+        // - 'back': always over-the-shoulder behind P1
+        // - 'side': always classic side arena view
         const midX = (snap.p1.x + snap.p2.x) * 0.5;
-        const midY = Math.max(snap.p1.y, snap.p2.y) * 0.35 + 1.65;
+        const avgY = (snap.p1.y + snap.p2.y) * 0.5;
+        const maxY = Math.max(snap.p1.y, snap.p2.y);
+        const ySpread = Math.abs(snap.p1.y - snap.p2.y);
+        const midY = THREE.MathUtils.clamp(avgY * 0.65 + maxY * 0.18 + 1.65, 1.55, 7.2);
         const dist = Math.abs(snap.p1.x - snap.p2.x);
-        let desiredZ = THREE.MathUtils.clamp(7.4 + dist * 0.62, 7.6, 13.8);
-        let desiredY = 2.55 + Math.max(0, midY - 1.65) * 0.4;
-        let focusX = midX;
+
+        const isClashingAction =
+          snap.p1.hitFlash > 0.08 ||
+          snap.p2.hitFlash > 0.08 ||
+          snap.p1.action === 'hitstun' ||
+          snap.p2.action === 'hitstun' ||
+          snap.p1.action === 'hitstun_crouch' ||
+          snap.p2.action === 'hitstun_crouch' ||
+          snap.p1.action === 'block' ||
+          snap.p2.action === 'block' ||
+          snap.p1.action === 'crouch_block' ||
+          snap.p2.action === 'crouch_block' ||
+          snap.p1.action === 'parry_flash' ||
+          snap.p2.action === 'parry_flash' ||
+          snap.p1.action === 'launched' ||
+          snap.p2.action === 'launched' ||
+          snap.p1.action === 'wall_splat' ||
+          snap.p2.action === 'wall_splat';
+
+        const isCloseEngage =
+          dist <= 3.6 ||
+          teamActive ||
+          (isClashingAction && dist <= 5.8);
+
+        if (this.autoSideHoldTimer > 0) {
+          this.autoSideHoldTimer = Math.max(0, this.autoSideHoldTimer - dt);
+        }
+
+        if (this.cameraMode === 'auto') {
+          if (snap.phase === 'intro' || snap.phase === 'next_challenger') {
+            this.autoCameraSide = false;
+            this.autoSideHoldTimer = 0;
+          } else if (isCloseEngage) {
+            this.autoCameraSide = true;
+            this.autoSideHoldTimer = teamActive ? 0.9 : 0.72;
+          } else if (
+            dist >= 4.7 &&
+            this.autoSideHoldTimer <= 0 &&
+            !teamActive &&
+            !isClashingAction
+          ) {
+            this.autoCameraSide = false;
+          }
+        }
+
+        const targetBlend =
+          this.cameraMode === 'side' ? 1 : this.cameraMode === 'back' ? 0 : this.autoCameraSide ? 1 : 0;
+
+        if (!this.camInitialized) {
+          this.autoCameraBlend = targetBlend;
+        } else {
+          const blendSpeed = targetBlend > this.autoCameraBlend ? 4.8 : 3.2;
+          this.autoCameraBlend = THREE.MathUtils.damp(this.autoCameraBlend, targetBlend, blendSpeed, dt);
+        }
+        const blend = THREE.MathUtils.clamp(this.autoCameraBlend, 0, 1);
+        this.effectiveCameraView = blend < 0.45 ? 'back' : 'side';
+
+        // Compute behind-player camera pose
+        const dir = snap.p1.facing;
+        const backRawX = snap.p1.x - dir * (teamActive ? 6.2 : 4.7 + ySpread * 0.25);
+        const backCamX = THREE.MathUtils.clamp(backRawX, -STAGE_HALF_X - 4.4, STAGE_HALF_X + 4.4);
+        const backCamY = THREE.MathUtils.clamp(
+          snap.p1.y * 0.8 + (teamActive ? 2.85 : 2.38),
+          1.65,
+          8.4,
+        );
+        const backCamZ = (teamActive ? 2.35 : 1.75) + Math.sin(elapsed * 0.55) * 0.12 + ySpread * 0.18;
+        const backLookX = THREE.MathUtils.lerp(snap.p1.x + dir * 2.4, snap.p2.x, 0.72);
+        const backLookY = THREE.MathUtils.clamp(avgY * 0.72 + 1.52, 1.25, 7.0);
+
+        // Compute side-arena camera pose
+        let sideDesiredZ = THREE.MathUtils.clamp(7.6 + dist * 0.62 + maxY * 0.42 + ySpread * 0.55, 7.8, 15.8);
+        let sideDesiredY = THREE.MathUtils.clamp(2.55 + Math.max(0, midY - 1.65) * 0.72, 2.2, 8.8);
+        let sideFocusX = midX;
         let orbitOffsetX = Math.sin(elapsed * 0.45) * 0.45;
 
         if (snap.phase === 'intro' || snap.phase === 'next_challenger') {
           orbitOffsetX = Math.sin(elapsed * 1.4) * 2.1;
-          desiredZ -= 0.9;
+          sideDesiredZ -= 0.9;
         } else if (teamActive) {
-          focusX = THREE.MathUtils.lerp(midX, snap.p2.x, 0.48);
-          desiredZ = Math.min(11.6, desiredZ + 1.4);
-          desiredY = 3.15;
+          sideFocusX = THREE.MathUtils.lerp(midX, snap.p2.x, 0.48);
+          sideDesiredZ = Math.min(13.2, sideDesiredZ + 1.2);
+          sideDesiredY = Math.max(sideDesiredY, 3.15);
           orbitOffsetX = Math.sin(elapsed * 4.2) * 2.25;
         } else if (snap.cameraZoom > 0.05 && snap.cameraFocusSide) {
           const targetF = snap.cameraFocusSide === 'p1' ? snap.p1 : snap.p2;
-          focusX = THREE.MathUtils.lerp(midX, targetF.x, snap.cameraZoom * 0.72);
-          desiredZ -= snap.cameraZoom * 2.95;
-          desiredY = THREE.MathUtils.lerp(desiredY, 1.95, snap.cameraZoom * 0.55);
-          orbitOffsetX = (snap.cameraFocusSide === 'p1' ? -1.4 : 1.4) * snap.cameraZoom;
+          const slowMoBoost = snap.slowMoScale < 0.75 ? 1.22 : 1.0;
+          sideFocusX = THREE.MathUtils.lerp(midX, targetF.x, snap.cameraZoom * 0.28 * slowMoBoost);
+          sideDesiredZ -= snap.cameraZoom * 1.25 * slowMoBoost;
+          sideDesiredY = THREE.MathUtils.lerp(sideDesiredY, Math.max(2.15, targetF.y + 1.55), snap.cameraZoom * 0.35);
+          orbitOffsetX = (snap.cameraFocusSide === 'p1' ? -0.6 : 0.6) * snap.cameraZoom;
         }
+        const sideCamX = sideFocusX * 0.88 + orbitOffsetX;
 
-        _camTarget.set(focusX, midY, 0);
-        _camPos.set(focusX * 0.88 + orbitOffsetX, desiredY, desiredZ);
+        // Smooth curved arc sweep so transitions swing outward instead of cutting across fighters
+        const arcZ = Math.sin(blend * Math.PI) * 1.9;
+        const smoothT = blend * blend * (3 - 2 * blend);
+
+        _camTarget.set(
+          THREE.MathUtils.lerp(backLookX, sideFocusX, smoothT),
+          THREE.MathUtils.lerp(backLookY, midY, smoothT),
+          0,
+        );
+        _camPos.set(
+          THREE.MathUtils.lerp(backCamX, sideCamX, smoothT),
+          THREE.MathUtils.lerp(backCamY, sideDesiredY, smoothT),
+          THREE.MathUtils.lerp(backCamZ, sideDesiredZ, smoothT) + arcZ,
+        );
 
         if (this.shakeIntensity > 0.004) {
           _camPos.x += (Math.random() - 0.5) * this.shakeIntensity;
@@ -1553,11 +2175,32 @@ export class FighterThreeRenderer {
         } else {
           this.shakeIntensity = 0;
         }
+        _camPos.y = Math.max(1.25, _camPos.y);
 
-        this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camPos.x, 8.5, dt);
-        this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camPos.y, 8.5, dt);
-        this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camPos.z, 7.5, dt);
-        this.camera.lookAt(_camTarget);
+        const camDamp =
+          this.cameraMode === 'auto'
+            ? snap.slowMoScale < 0.75
+              ? 6.4
+              : 8.4
+            : this.cameraMode === 'back'
+              ? 8.2
+              : snap.slowMoScale < 0.75
+                ? 6.5
+                : 9.2;
+        if (!this.camInitialized) {
+          this.smoothCamTarget.copy(_camTarget);
+          this.camera.position.copy(_camPos);
+          this.camInitialized = true;
+        } else {
+          this.smoothCamTarget.x = THREE.MathUtils.damp(this.smoothCamTarget.x, _camTarget.x, camDamp, dt);
+          this.smoothCamTarget.y = THREE.MathUtils.damp(this.smoothCamTarget.y, _camTarget.y, camDamp, dt);
+          this.smoothCamTarget.z = THREE.MathUtils.damp(this.smoothCamTarget.z, _camTarget.z, camDamp, dt);
+          this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camPos.x, camDamp, dt);
+          this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camPos.y, camDamp, dt);
+          this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camPos.z, camDamp, dt);
+        }
+
+        this.camera.lookAt(this.smoothCamTarget);
       }
 
       this.impactLight.intensity = THREE.MathUtils.damp(this.impactLight.intensity, 0, 12, dt);
@@ -1567,7 +2210,6 @@ export class FighterThreeRenderer {
         p.life += dt;
         if (p.life >= p.maxLife) {
           this.scene.remove(p.mesh);
-          (p.mesh.material as THREE.Material).dispose();
           this.particles.splice(i, 1);
           continue;
         }
@@ -1613,6 +2255,58 @@ export class FighterThreeRenderer {
         (r.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - tNorm) * 0.9;
       }
 
+      // Animate zero-GC pooled blazing dash flame & ember particles
+      for (let i = 0; i < this.dashFlamePool.length; i++) {
+        const p = this.dashFlamePool[i];
+        if (!p.mesh.visible) continue;
+        p.life += dt;
+        if (p.life >= p.maxLife) {
+          p.mesh.visible = false;
+          continue;
+        }
+        const tNorm = p.life / p.maxLife;
+        p.vy += p.gravity * dt;
+        p.mesh.position.x += p.vx * dt;
+        p.mesh.position.y += p.vy * dt;
+        p.mesh.position.z += p.vz * dt;
+        p.vx *= Math.pow(0.22, dt);
+        const shrink = Math.max(0.06, 1 - tNorm * 0.85);
+        p.mesh.scale.set(shrink, shrink * (1.0 + tNorm * 0.65), shrink);
+        (p.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - tNorm) * 0.95;
+      }
+
+      // Animate zero-GC pooled glowing additive light-trail ribbons
+      for (let i = 0; i < this.lightTrailPool.length; i++) {
+        const g = this.lightTrailPool[i];
+        if (!g.mesh.visible) continue;
+        g.life += dt;
+        if (g.life >= g.maxLife) {
+          g.mesh.visible = false;
+          continue;
+        }
+        const tNorm = g.life / g.maxLife;
+        if (g.vx) g.mesh.position.x += g.vx * dt;
+        if (g.vy) g.mesh.position.y += g.vy * dt;
+        const baseStretch = g.stretch || 1.0;
+        g.mesh.scale.set(Math.max(0.15, 1 - tNorm * 0.78), Math.max(0.15, 1 - tNorm * 0.78), baseStretch * (1 + tNorm * 0.95));
+        (g.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - tNorm) * 0.88;
+      }
+
+      // Animate zero-GC pooled afterimage ghosts
+      for (let i = 0; i < this.afterimagePool.length; i++) {
+        const g = this.afterimagePool[i];
+        if (!g.mesh.visible) continue;
+        g.life += dt;
+        if (g.life >= g.maxLife) {
+          g.mesh.visible = false;
+          continue;
+        }
+        const tNorm = g.life / g.maxLife;
+        (g.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - tNorm) * 0.46;
+        const s = 1 + tNorm * 0.14;
+        g.mesh.scale.set(s, s, s);
+      }
+
       this.renderer.render(this.scene, this.camera);
       if (this.isSoftwareGl) this.afterDraw(tick);
       else this.frameId = requestAnimationFrame(tick);
@@ -1642,6 +2336,12 @@ export class FighterThreeRenderer {
     window.removeEventListener('resize', this.handleResize);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
     disposeObjectSubtree(this.scene);
+    this.sharedParticleMats.forEach((m) => m.dispose());
+    this.sharedParticleMats.clear();
+    this.ambientPool = [];
+    this.dashFlamePool = [];
+    this.lightTrailPool = [];
+    this.afterimagePool = [];
     this.teamStandRigs.clear();
     this.scene.environment?.dispose();
     this.renderer.dispose();

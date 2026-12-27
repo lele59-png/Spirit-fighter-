@@ -20,7 +20,6 @@ import {
   Trophy,
   User as UserIcon,
   Users,
-  Wifi,
   X,
 } from 'lucide-react';
 import { ArenaSelectModal } from './components/ArenaSelectModal.tsx';
@@ -34,7 +33,6 @@ import {
   LocalAccountSession,
 } from './components/InAppLoginModal.tsx';
 import { LandscapeStage } from './components/LandscapeLockGuard.tsx';
-import { OnlineLobbyModal } from './components/OnlineLobbyModal.tsx';
 import { PlayerRegisterGate } from './components/PlayerRegisterGate.tsx';
 import { ProfileModal } from './components/ProfileModal.tsx';
 import { RosterUpgradeModal } from './components/RosterUpgradeModal.tsx';
@@ -77,11 +75,9 @@ import {
   BotDifficulty,
   ConnectionMode,
   GameMode,
-  OnlineRoomState,
   PlayerProgression,
   RankTier,
   SpiritId,
-  WorldMatchSnapshot,
 } from './types/game.ts';
 
 class AppErrorBoundary extends Component<
@@ -143,6 +139,7 @@ function SpiritFighterApp() {
   const [profile, setProfile] = useState<PlayerProgression>(() => loadLocalProfile());
   const [selectedMode, setSelectedMode] = useState<GameMode>('arcade');
   const [connectionMode, setConnectionMode] = useState<ConnectionMode>('offline');
+  const [p2SpiritId, setP2SpiritId] = useState<SpiritId>('bayang');
   const [botDifficulty, setBotDifficulty] = useState<BotDifficulty>(() => loadSavedBotDifficulty());
   const [selectedArena, setSelectedArena] = useState<ArenaStageId>(() => loadSavedArenaStage());
   const [showArenaSelect, setShowArenaSelect] = useState(false);
@@ -155,7 +152,6 @@ function SpiritFighterApp() {
   const [showEditProfileGate, setShowEditProfileGate] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [faceRevealEvent, setFaceRevealEvent] = useState<FaceRevealEvent | null>(null);
-  const [showOnlineLobby, setShowOnlineLobby] = useState(false);
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [copiedFriendId, setCopiedFriendId] = useState(false);
   const [heroAvatar, setHeroAvatar] = useState<string | null>(() => {
@@ -180,14 +176,6 @@ function SpiritFighterApp() {
   const [matchKey, setMatchKey] = useState(1);
   const [lobbyPreviewAction, setLobbyPreviewAction] = useState<SimulatorAction>('idle');
   const [lobbyActionTrigger, setLobbyActionTrigger] = useState(1);
-  const [onlineSession, setOnlineSession] = useState<{
-    ws: WebSocket;
-    room: OnlineRoomState;
-    initialSnapshot: WorldMatchSnapshot;
-    playerId: string;
-  } | null>(null);
-
-  const [titlePingMs, setTitlePingMs] = useState(50);
 
   useEffect(() => {
     try {
@@ -196,37 +184,6 @@ function SpiritFighterApp() {
       // Ignore storage errors
     }
   }, [lang]);
-
-  // Measure real ping when Online mode selected; always 50 ms when Offline
-  useEffect(() => {
-    if (connectionMode === 'offline' || !navigator.onLine) {
-      setTitlePingMs(50);
-      return;
-    }
-
-    let cancelled = false;
-    const measure = async () => {
-      if (!navigator.onLine) {
-        if (!cancelled) setTitlePingMs(50);
-        return;
-      }
-      const start = performance.now();
-      try {
-        const res = await fetch('/api/health', { cache: 'no-store' });
-        if (res.ok && !cancelled) {
-          setTitlePingMs(Math.max(1, Math.round(performance.now() - start)));
-        }
-      } catch {
-        if (!cancelled) setTitlePingMs(50);
-      }
-    };
-    measure();
-    const timer = window.setInterval(measure, 3500);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [connectionMode]);
 
   // Optional Firebase Auth & cloud sync (players can play immediately without signing in)
   useEffect(() => {
@@ -430,13 +387,8 @@ function SpiritFighterApp() {
       setShowRoster(true);
       return;
     }
-    if (connectionMode === 'online') {
-      setShowOnlineLobby(true);
-    } else {
-      setOnlineSession(null);
-      setMatchKey((k) => k + 1);
-      setScreen('playing');
-    }
+    setMatchKey((k) => k + 1);
+    setScreen('playing');
   };
 
   const handleOpenLeaderboard = async () => {
@@ -507,7 +459,6 @@ function SpiritFighterApp() {
       showEditProfileGate ||
       showProfile ||
       faceRevealEvent ||
-      showOnlineLobby ||
       showLeaderboard
     ) {
       return;
@@ -545,25 +496,14 @@ function SpiritFighterApp() {
         <BattleArenaView
           key={matchKey}
           profile={profile}
-          mode={selectedMode}
+          mode={connectionMode === 'multiplayer' ? 'classic' : selectedMode}
           connectionMode={connectionMode}
           botDifficulty={botDifficulty}
           arenaId={selectedArena}
+          p2SpiritOverride={connectionMode === 'multiplayer' ? p2SpiritId : undefined}
           t={t}
-          onlineWs={onlineSession?.ws}
-          onlinePlayerId={onlineSession?.playerId}
-          initialOnlineSnapshot={onlineSession?.initialSnapshot}
           onMatchFinished={handleMatchFinished}
           onExitToTitle={() => {
-            if (onlineSession?.ws) {
-              try {
-                onlineSession.ws.send(JSON.stringify({ type: 'lobby:leave' }));
-                onlineSession.ws.close();
-              } catch {
-                // Ignore
-              }
-            }
-            setOnlineSession(null);
             setScreen('title');
           }}
           onPlayAgainOffline={() => {
@@ -618,11 +558,6 @@ function SpiritFighterApp() {
             <span className="flex items-center gap-1.5 text-zinc-200 font-mono-num">
               <Crown className="h-4 w-4 text-red-500" />
               {profile.rankTier} ({profile.rankStars}★)
-            </span>
-            <span className="text-red-900">·</span>
-            <span className="flex items-center gap-1 text-emerald-400 font-mono-num">
-              <Wifi className="h-4 w-4" />
-              {connectionMode === 'offline' ? '50 ms' : `${titlePingMs} ms`}
             </span>
           </div>
 
@@ -780,7 +715,7 @@ function SpiritFighterApp() {
             })}
           </div>
 
-          {/* Slanted CPU vs Online Versus Bar */}
+          {/* Slanted CPU AI vs Local 2-Player Multiplayer Bar */}
           <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
             <button
               onClick={() => setConnectionMode('offline')}
@@ -794,74 +729,112 @@ function SpiritFighterApp() {
               <span className="skew-x-[10deg] truncate">{t.playOffline}</span>
             </button>
             <button
-              onClick={() => setConnectionMode('online')}
+              onClick={() => setConnectionMode('multiplayer')}
               className={`flex -skew-x-[10deg] items-center justify-center gap-1.5 border py-2 text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
-                connectionMode === 'online'
-                  ? 'border-red-500 bg-red-950/70 text-amber-200'
+                connectionMode === 'multiplayer'
+                  ? 'border-amber-400 bg-amber-950/65 text-amber-200'
                   : 'border-zinc-800 bg-[#0b0609]/88 text-zinc-400 hover:text-zinc-200'
               }`}
             >
               <Users className="skew-x-[10deg] h-3.5 w-3.5 shrink-0" />
-              <span className="skew-x-[10deg] truncate">{t.playOnline}</span>
+              <span className="skew-x-[10deg] truncate">{t.playMultiplayer}</span>
             </button>
           </div>
 
-          {/* AI 1v1 Bot Difficulty Selector (Senang, Normal, Ganas, Sukar) & Arena Stage Picker */}
-          {connectionMode === 'offline' && (
-            <div className="space-y-1.5 rounded-lg border border-red-950/90 bg-[#0b0609]/92 p-2">
-              <div className="flex items-center justify-between gap-2 px-0.5">
-                <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                  Kesukaran Bot (AI 1v1)
-                </span>
-                <span className={`truncate text-[10px] font-bold ${BOT_DIFFICULTY_MAP[botDifficulty].textClass}`}>
-                  {BOT_DIFFICULTY_MAP[botDifficulty].shortDesc}
-                </span>
-              </div>
-              <div className="grid grid-cols-4 gap-1">
-                {BOT_DIFFICULTIES.map((diff) => {
-                  const active = botDifficulty === diff.id;
-                  return (
-                    <button
-                      key={diff.id}
-                      type="button"
-                      onClick={() => {
-                        setBotDifficulty(diff.id);
-                        saveBotDifficulty(diff.id);
-                      }}
-                      title={diff.shortDesc}
-                      className={`-skew-x-[8deg] border py-1 text-[10px] sm:text-[11px] font-bold transition-all cursor-pointer ${
-                        active
-                          ? diff.activeClass
-                          : 'border-zinc-800 bg-black/70 text-zinc-400 hover:border-red-800 hover:text-zinc-200'
-                      }`}
-                    >
-                      <span className="skew-x-[8deg] inline-block">{diff.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setShowArenaSelect(true)}
-                className="flex w-full items-center justify-between gap-2 border border-red-900/80 bg-black/70 px-2.5 py-1.5 text-left hover:border-amber-400/80 transition-colors cursor-pointer"
-              >
-                <div className="min-w-0">
-                  <div className="text-[9px] font-bold uppercase tracking-wider text-zinc-400">
-                    Latar Belakang Gelanggang Arena
-                  </div>
-                  <div className="truncate font-display text-xs font-bold text-white">
-                    {ARENA_STAGE_MAP[selectedArena].name}
-                  </div>
+          {/* AI 1v1 Bot Difficulty OR 2P Multiplayer Spirit Picker + Arena Picker */}
+          <div className="space-y-1.5 rounded-lg border border-red-950/90 bg-[#0b0609]/92 p-2">
+            {connectionMode === 'offline' ? (
+              <>
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                    Kesukaran Bot (AI 1v1)
+                  </span>
+                  <span className={`truncate text-[10px] font-bold ${BOT_DIFFICULTY_MAP[botDifficulty].textClass}`}>
+                    {BOT_DIFFICULTY_MAP[botDifficulty].shortDesc}
+                  </span>
                 </div>
-                <span
-                  className={`shrink-0 rounded border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider ${ARENA_STAGE_MAP[selectedArena].badgeClass}`}
-                >
-                  Tukar
-                </span>
-              </button>
-            </div>
-          )}
+                <div className="grid grid-cols-4 gap-1">
+                  {BOT_DIFFICULTIES.map((diff) => {
+                    const active = botDifficulty === diff.id;
+                    return (
+                      <button
+                        key={diff.id}
+                        type="button"
+                        onClick={() => {
+                          setBotDifficulty(diff.id);
+                          saveBotDifficulty(diff.id);
+                        }}
+                        title={diff.shortDesc}
+                        className={`-skew-x-[8deg] border py-1 text-[10px] sm:text-[11px] font-bold transition-all cursor-pointer ${
+                          active
+                            ? diff.activeClass
+                            : 'border-zinc-800 bg-black/70 text-zinc-400 hover:border-red-800 hover:text-zinc-200'
+                        }`}
+                      >
+                        <span className="skew-x-[8deg] inline-block">{diff.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                    Mode Multiplayer · Pilih Roh Pemain 2
+                  </span>
+                  <span className="truncate text-[9px] font-semibold text-zinc-400">
+                    {SPIRITS[p2SpiritId].name}
+                  </span>
+                </div>
+                <div className="grid grid-cols-5 gap-1">
+                  {SPIRIT_LIST.map((sp) => {
+                    const active = p2SpiritId === sp.id;
+                    return (
+                      <button
+                        key={sp.id}
+                        type="button"
+                        onClick={() => setP2SpiritId(sp.id)}
+                        className={`flex flex-col items-center gap-0.5 rounded border p-1 transition cursor-pointer ${
+                          active
+                            ? 'border-amber-400 bg-amber-950/60 text-amber-200'
+                            : 'border-zinc-800 bg-black/65 text-zinc-400 hover:border-red-700 hover:text-white'
+                        }`}
+                      >
+                        <SpiritFacePortrait spiritId={sp.id} level={1} compact className="h-7 w-7 rounded" />
+                        <span className="truncate text-[8px] font-bold uppercase">
+                          {sp.name.split(' ')[0]}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="rounded border border-zinc-800/80 bg-black/60 px-2 py-1 text-[9px] text-zinc-300">
+                  P1: WASD + J/K/L/U/I/R/T · P2: Panah + ;/&apos;//O/P/[/]/Noktah (atau Pad P2 sentuh)
+                </div>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowArenaSelect(true)}
+              className="flex w-full items-center justify-between gap-2 border border-red-900/80 bg-black/70 px-2.5 py-1.5 text-left hover:border-amber-400/80 transition-colors cursor-pointer"
+            >
+              <div className="min-w-0">
+                <div className="text-[9px] font-bold uppercase tracking-wider text-zinc-400">
+                  Latar Belakang Gelanggang Arena
+                </div>
+                <div className="truncate font-display text-xs font-bold text-white">
+                  {ARENA_STAGE_MAP[selectedArena].name}
+                </div>
+              </div>
+              <span
+                className={`shrink-0 rounded border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider ${ARENA_STAGE_MAP[selectedArena].badgeClass}`}
+              >
+                Tukar
+              </span>
+            </button>
+          </div>
 
           {/* Secondary Tekken 8 Utility Stack */}
           <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
@@ -956,7 +929,6 @@ function SpiritFighterApp() {
                     !showCameraRegister &&
                     !showEditProfileGate &&
                     !showLeaderboard &&
-                    !showOnlineLobby &&
                     !showArenaSelect &&
                     !faceRevealEvent ? (
                       <SkinSkillSimulator3D
@@ -1265,21 +1237,6 @@ function SpiritFighterApp() {
           onEquipSkin={handleEquipSkin}
           onBuyLatestSkill={handleBuyLatestSkill}
           onToggleLatestSkill={handleToggleLatestSkill}
-        />
-      )}
-
-      {showOnlineLobby && (
-        <OnlineLobbyModal
-          profile={profile}
-          mode={selectedMode}
-          t={t}
-          onClose={() => setShowOnlineLobby(false)}
-          onMatchStarted={(ws, room, initialSnapshot, playerId) => {
-            setShowOnlineLobby(false);
-            setOnlineSession({ ws, room, initialSnapshot, playerId });
-            setMatchKey((k) => k + 1);
-            setScreen('playing');
-          }}
         />
       )}
 

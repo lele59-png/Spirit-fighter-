@@ -18,6 +18,7 @@ import { getAgeByYear, getSpiritFaceForm } from '../data/spiritFaces.ts';
 import {
   formatCooldownMmSs,
   getDiamondUpgradeCost,
+  getSpiritArmorInfo,
   getSpiritCooldownRemainingSec,
   getSpiritGradeInfo,
   getTotalOwnedSpiritCount,
@@ -76,6 +77,8 @@ export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
   const nextFace = level < 10 ? getSpiritFaceForm(activeId, level + 1) : null;
   const currentGrade = getSpiritGradeInfo(level);
   const nextGrade = level < 10 ? getSpiritGradeInfo(level + 1) : null;
+  const currentArmor = getSpiritArmorInfo(level);
+  const nextArmor = level < 10 ? getSpiritArmorInfo(level + 1) : null;
   const playerAge = getAgeByYear(profile.birthYear);
   const canClaimAge18Free = playerAge === 18 && !profile.age18FreeUpgradeClaimed;
   const upgradeCost = canClaimAge18Free ? 0 : getDiamondUpgradeCost(level);
@@ -328,7 +331,25 @@ export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
                   </div>
                 </div>
 
-                {/* Next Face Preview */}
+                {/* Current Spirit Armor Badge */}
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-950/20 px-3 py-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Shield className="h-4 w-4 shrink-0 text-amber-300" />
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                        Armor Aktif · Lv.{level}
+                      </div>
+                      <div className="truncate font-bold text-white">
+                        {currentArmor.name}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="shrink-0 font-mono-num text-[11px] font-bold text-emerald-300">
+                    +{currentArmor.bonusDef} DEF
+                  </span>
+                </div>
+
+                {/* Next Face & Armor Unlock Preview */}
                 {nextFace && nextGrade && (
                   <div className="flex items-center gap-3 rounded-lg border border-red-900/70 bg-[#070405] p-2.5">
                     <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-yellow-500/50">
@@ -349,6 +370,11 @@ export const RosterUpgradeModal: React.FC<RosterUpgradeModalProps> = ({
                       <div className="truncate text-xs font-bold text-white">
                         {nextFace.faceName}
                       </div>
+                      {nextArmor && (
+                        <div className="truncate text-[10px] font-semibold text-amber-300">
+                          + Armor: {nextArmor.name} (+{nextArmor.bonusDef} DEF)
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}

@@ -12,7 +12,8 @@ import {
 import { BotDifficulty, GameMode, SpiritId } from '../types/game.ts';
 
 export const STAGE_HALF_X = 7.4;
-export const GRAVITY = -34;
+export const STAGE_MAX_Y = 7.6;
+export const GRAVITY = -28;
 export const FIGHTER_MIN_SEP = 1.18;
 export const ROUND_SECONDS = 99;
 
@@ -47,6 +48,7 @@ interface MoveSpec {
   guardDamage: number;
   lungeVx: number;
   isLauncher?: boolean;
+  isAirChase?: boolean;
   isSweep?: boolean;
   isSpirit?: boolean;
   isRage?: boolean;
@@ -66,14 +68,14 @@ const MOVE_SPECS: Partial<Record<FighterAction, MoveSpec>> = {
     pushback: 0.85,
     knockY: 0,
     knockX: 0.8,
-    hitStop: 0.042,
+    hitStop: 0.028,
     heatGain: 8,
     guardDamage: 8,
-    lungeVx: 3.1,
+    lungeVx: 3.3,
   },
   punch2: {
-    duration: 0.28,
-    hitStart: 0.26,
+    duration: 0.27,
+    hitStart: 0.25,
     hitEnd: 0.64,
     range: 2.4,
     damage: 78,
@@ -83,14 +85,14 @@ const MOVE_SPECS: Partial<Record<FighterAction, MoveSpec>> = {
     pushback: 1.35,
     knockY: 0,
     knockX: 1.3,
-    hitStop: 0.055,
+    hitStop: 0.036,
     heatGain: 10,
     guardDamage: 12,
-    lungeVx: 4.4,
+    lungeVx: 4.6,
   },
   punch3: {
-    duration: 0.43,
-    hitStart: 0.28,
+    duration: 0.42,
+    hitStart: 0.26,
     hitEnd: 0.64,
     range: 2.65,
     damage: 132,
@@ -100,14 +102,14 @@ const MOVE_SPECS: Partial<Record<FighterAction, MoveSpec>> = {
     pushback: 3.0,
     knockY: 8.8,
     knockX: 5.8,
-    hitStop: 0.085,
+    hitStop: 0.072,
     heatGain: 14,
     guardDamage: 18,
-    lungeVx: 5.8,
+    lungeVx: 6.0,
     isLauncher: true,
   },
   uppercut: {
-    duration: 0.41,
+    duration: 0.4,
     hitStart: 0.22,
     hitEnd: 0.58,
     range: 2.4,
@@ -118,15 +120,15 @@ const MOVE_SPECS: Partial<Record<FighterAction, MoveSpec>> = {
     pushback: 1.6,
     knockY: 14.2,
     knockX: 2.6,
-    hitStop: 0.085,
+    hitStop: 0.072,
     heatGain: 15,
     guardDamage: 20,
-    lungeVx: 3.2,
+    lungeVx: 3.5,
     isLauncher: true,
   },
   kick_high: {
-    duration: 0.35,
-    hitStart: 0.28,
+    duration: 0.34,
+    hitStart: 0.26,
     hitEnd: 0.64,
     range: 2.8,
     damage: 108,
@@ -136,14 +138,14 @@ const MOVE_SPECS: Partial<Record<FighterAction, MoveSpec>> = {
     pushback: 2.3,
     knockY: 3.4,
     knockX: 4.5,
-    hitStop: 0.07,
+    hitStop: 0.048,
     heatGain: 12,
     guardDamage: 16,
-    lungeVx: 5.0,
+    lungeVx: 5.2,
   },
   kick_low: {
-    duration: 0.37,
-    hitStart: 0.3,
+    duration: 0.35,
+    hitStart: 0.28,
     hitEnd: 0.66,
     range: 2.7,
     damage: 94,
@@ -153,14 +155,14 @@ const MOVE_SPECS: Partial<Record<FighterAction, MoveSpec>> = {
     pushback: 1.6,
     knockY: 5.6,
     knockX: 2.0,
-    hitStop: 0.07,
+    hitStop: 0.048,
     heatGain: 11,
     guardDamage: 15,
-    lungeVx: 3.6,
+    lungeVx: 3.8,
     isSweep: true,
   },
   kick_air: {
-    duration: 0.34,
+    duration: 0.32,
     hitStart: 0.14,
     hitEnd: 0.85,
     range: 2.75,
@@ -171,27 +173,98 @@ const MOVE_SPECS: Partial<Record<FighterAction, MoveSpec>> = {
     pushback: 2.0,
     knockY: 3.2,
     knockX: 3.6,
-    hitStop: 0.065,
+    hitStop: 0.044,
     heatGain: 12,
     guardDamage: 15,
+    lungeVx: 5.4,
+  },
+  air_launcher: {
+    duration: 0.42,
+    hitStart: 0.16,
+    hitEnd: 0.68,
+    range: 3.1,
+    damage: 112,
+    height: 'mid',
+    hitStun: 0.72,
+    blockStun: 0.24,
+    pushback: 1.35,
+    knockY: 16.4,
+    knockX: 1.85,
+    hitStop: 0.068,
+    heatGain: 16,
+    guardDamage: 22,
+    lungeVx: 6.4,
+    isLauncher: true,
+    isAirChase: true,
+  },
+  air_combo_1: {
+    duration: 0.24,
+    hitStart: 0.16,
+    hitEnd: 0.76,
+    range: 2.95,
+    damage: 68,
+    height: 'mid',
+    hitStun: 0.5,
+    blockStun: 0.18,
+    pushback: 0.9,
+    knockY: 9.8,
+    knockX: 1.4,
+    hitStop: 0.036,
+    heatGain: 10,
+    guardDamage: 12,
     lungeVx: 5.2,
+  },
+  air_combo_2: {
+    duration: 0.27,
+    hitStart: 0.16,
+    hitEnd: 0.78,
+    range: 3.1,
+    damage: 86,
+    height: 'mid',
+    hitStun: 0.56,
+    blockStun: 0.2,
+    pushback: 1.1,
+    knockY: 10.6,
+    knockX: 1.75,
+    hitStop: 0.044,
+    heatGain: 12,
+    guardDamage: 14,
+    lungeVx: 5.8,
+  },
+  air_combo_3: {
+    duration: 0.34,
+    hitStart: 0.18,
+    hitEnd: 0.82,
+    range: 3.2,
+    damage: 114,
+    height: 'mid',
+    hitStun: 0.62,
+    blockStun: 0.24,
+    pushback: 1.45,
+    knockY: 11.4,
+    knockX: 2.1,
+    hitStop: 0.06,
+    heatGain: 14,
+    guardDamage: 18,
+    lungeVx: 6.2,
+    isLauncher: true,
   },
   air_slam: {
     duration: 0.36,
     hitStart: 0.18,
     hitEnd: 0.88,
-    range: 2.65,
-    damage: 118,
+    range: 2.85,
+    damage: 128,
     height: 'mid',
-    hitStun: 0.56,
+    hitStun: 0.6,
     blockStun: 0.24,
     pushback: 2.2,
     knockY: 7.4,
     knockX: 2.4,
-    hitStop: 0.08,
-    heatGain: 14,
-    guardDamage: 20,
-    lungeVx: 3.8,
+    hitStop: 0.085,
+    heatGain: 16,
+    guardDamage: 22,
+    lungeVx: 4.2,
     isAirSlam: true,
   },
   special1: {
@@ -258,11 +331,15 @@ export class FighterSimEngine {
   private idCounter = 1;
   private aiThinkTimer = 0;
   private aiAction: FighterInput = { moveX: 0, moveY: 0 };
+  private aiSmoothMoveX = 0;
   private phaseTimer = 0;
   private hooks: FighterAudioHook;
   private p1BaseLevel: number;
   private botDifficulty: BotDifficulty;
+  private isMultiplayer: boolean;
   private teamComboHitsTriggered = 0;
+  private rageSlowMoTimer = 0;
+  private rareSlowMoTarget = 0.28;
 
   constructor(
     mode: GameMode,
@@ -276,10 +353,12 @@ export class FighterSimEngine {
     p2SpiritOverride?: SpiritId,
     hooks: FighterAudioHook = {},
     botDifficulty: BotDifficulty = 'normal',
+    isMultiplayer = false,
   ) {
     this.hooks = hooks;
     this.p1BaseLevel = p1Config.spiritLevel;
     this.botDifficulty = botDifficulty;
+    this.isMultiplayer = isMultiplayer;
     const diffSpec = BOT_DIFFICULTY_MAP[botDifficulty];
 
     const rivals = SPIRIT_LIST.map((sp) => sp.id).filter((id) => id !== p1Config.spiritId);
@@ -416,7 +495,7 @@ export class FighterSimEngine {
       blockStunTimer: 0,
       invulnTimer: 0,
       parryWindow: 0,
-      airJumpsLeft: 1,
+      airJumpsLeft: 2,
       airDashUsed: false,
       justLanded: 0,
       comboBuffer: null,
@@ -425,6 +504,8 @@ export class FighterSimEngine {
       comboDamage: 0,
       comboResetTimer: 0,
       juggleCount: 0,
+      attackVariant: 0,
+      airComboStep: 0,
       hitFlash: 0,
       guardHealth: 100,
       standTimer: 0,
@@ -458,7 +539,7 @@ export class FighterSimEngine {
       f.blockStunTimer = 0;
       f.invulnTimer = 0;
       f.parryWindow = 0;
-      f.airJumpsLeft = 1;
+      f.airJumpsLeft = 2;
       f.airDashUsed = false;
       f.justLanded = 0;
       f.comboBuffer = null;
@@ -467,6 +548,8 @@ export class FighterSimEngine {
       f.comboDamage = 0;
       f.comboResetTimer = 0;
       f.juggleCount = 0;
+      f.attackVariant = 0;
+      f.airComboStep = 0;
       f.hitFlash = 0;
       f.guardHealth = 100;
       f.standTimer = 0;
@@ -486,6 +569,7 @@ export class FighterSimEngine {
     this.state.cinematicTimer = 0;
     this.state.cameraZoom = 0;
     this.state.cameraFocusSide = null;
+    this.rageSlowMoTimer = 0;
     this.state.slowMoScale = 1;
   }
 
@@ -638,8 +722,20 @@ export class FighterSimEngine {
     };
   }
 
-  public step(rawDt: number, p1Input: FighterInput): void {
-    const dt = Math.min(0.05, Math.max(0.001, rawDt));
+  private triggerSlowMo(duration: number, targetScale = 0.28): void {
+    const clampedScale = Math.max(0.2, Math.min(0.65, targetScale));
+    if (this.rageSlowMoTimer > 0) {
+      this.rareSlowMoTarget = Math.min(this.rareSlowMoTarget, clampedScale);
+      this.rageSlowMoTimer = Math.max(this.rageSlowMoTimer, duration);
+    } else {
+      this.rareSlowMoTarget = clampedScale;
+      this.rageSlowMoTimer = duration;
+    }
+    this.state.slowMoScale = Math.min(this.state.slowMoScale, clampedScale + 0.04);
+  }
+
+  public step(rawDt: number, p1Input: FighterInput, p2InputOverride?: FighterInput): void {
+    const dt = Math.min(0.033, Math.max(0.001, rawDt));
     const s = this.state;
 
     for (let i = s.callouts.length - 1; i >= 0; i--) {
@@ -654,6 +750,7 @@ export class FighterSimEngine {
       s.mangaFx.age += dt;
       if (s.mangaFx.age >= s.mangaFx.duration) {
         s.mangaFx = null;
+        s.cinematicBanner = null;
       }
     }
 
@@ -672,6 +769,25 @@ export class FighterSimEngine {
       if (s.cameraFocusSide === 'p1') s.p1.standTimer = Math.max(s.p1.standTimer, 1.6);
       if (s.cameraFocusSide === 'p2') s.p2.standTimer = Math.max(s.p2.standTimer, 1.6);
       return;
+    }
+
+    if (s.phase === 'fight') {
+      if (this.rageSlowMoTimer > 0) {
+        this.rageSlowMoTimer = Math.max(0, this.rageSlowMoTimer - dt);
+        const fadeOut = 0.24;
+        const targetSlow =
+          this.rageSlowMoTimer > fadeOut
+            ? this.rareSlowMoTarget
+            : 1 - (this.rageSlowMoTimer / fadeOut) * (1 - this.rareSlowMoTarget);
+        s.slowMoScale += (targetSlow - s.slowMoScale) * Math.min(1, dt * 16);
+        if (this.rageSlowMoTimer <= 0) {
+          s.slowMoScale = 1;
+          this.rareSlowMoTarget = 0.28;
+        }
+      } else if (s.slowMoScale !== 1) {
+        s.slowMoScale += (1 - s.slowMoScale) * Math.min(1, dt * 14);
+        if (Math.abs(1 - s.slowMoScale) < 0.01) s.slowMoScale = 1;
+      }
     }
 
     const effDt = dt * s.slowMoScale;
@@ -771,7 +887,8 @@ export class FighterSimEngine {
     this.updateFacing(s.p1, s.p2);
     this.updateFacing(s.p2, s.p1);
 
-    const p2Input = this.computeAiInput(effDt);
+    const p2Input =
+      this.isMultiplayer && p2InputOverride ? p2InputOverride : this.computeAiInput(effDt);
 
     this.stepFighter(s.p1, s.p2, p1Input, effDt);
     this.stepFighter(s.p2, s.p1, p2Input, effDt);
@@ -833,7 +950,10 @@ export class FighterSimEngine {
       return { moveX: 0, moveY: 0 };
     }
     this.aiThinkTimer -= dt;
-    if (this.aiThinkTimer > 0) return this.aiAction;
+    if (this.aiThinkTimer > 0) {
+      this.aiSmoothMoveX += (this.aiAction.moveX - this.aiSmoothMoveX) * Math.min(1, dt * 11);
+      return { ...this.aiAction, moveX: this.aiSmoothMoveX };
+    }
 
     const diffSpec = BOT_DIFFICULTY_MAP[this.botDifficulty];
     const p2 = s.p2;
@@ -943,13 +1063,13 @@ export class FighterSimEngine {
   private canCancelIntoCombo(f: FighterSimEntity): boolean {
     if (!MOVE_SPECS[f.action]) return false;
     const progress = f.actionTimer / Math.max(0.01, f.actionDuration);
-    return progress >= 0.34;
+    return progress >= 0.26;
   }
 
   private resolveDashDir(f: FighterSimEntity, input: FighterInput): 'fwd' | 'back' | null {
     if (!input.dash) return null;
     if (input.dash === 'auto') {
-      if (Math.abs(input.moveX) > 0.25) {
+      if (Math.abs(input.moveX) > 0.18) {
         return input.moveX * f.facing > 0 ? 'fwd' : 'back';
       }
       return 'back';
@@ -972,16 +1092,71 @@ export class FighterSimEngine {
 
     f.action = dir === 'fwd' ? 'dash_fwd' : 'dash_back';
     f.actionTimer = 0;
-    f.actionDuration = 0.19;
-    f.vx = f.facing * (dir === 'fwd' ? 14.6 : -12.8) * f.speedScale;
+    f.actionDuration = 0.18;
+    f.vx = f.facing * (dir === 'fwd' ? 17.6 : -15.6) * f.speedScale;
     if (f.y > 0.1) {
-      f.vy = Math.max(f.vy, 3.6);
+      f.vy = Math.max(f.vy, 3.8);
       f.airDashUsed = true;
     }
     f.invulnTimer = dir === 'back' ? 0.18 : 0.11;
     const sp = SPIRITS[f.spiritId];
     const skin = sp.skins.find((k) => k.id === f.skinId) || sp.skins[0];
     this.pushImpact(f.x, Math.max(0.35, f.y + 0.5), skin.auraHex, 'dash', f.facing, f.spiritId, 0.24);
+  }
+
+  private triggerAirCombo(f: FighterSimEntity, opp: FighterSimEntity): void {
+    const sp = SPIRITS[f.spiritId];
+    const skin = sp.skins.find((k) => k.id === f.skinId) || sp.skins[0];
+    // On the ground (or very close to landing), perform explosive Rising Air Launcher + auto chase leap!
+    if (f.y <= 0.25) {
+      f.airComboStep = 1;
+      this.startAction(f, 'air_launcher');
+      // Propel attacker upward into the sky seamlessly to follow the launched opponent
+      f.vy = 14.6;
+      const dx = opp.x - f.x;
+      if (Math.abs(dx) < 5.5 && Math.sign(dx || f.facing) === f.facing) {
+        f.vx = f.facing * Math.min(11.5, Math.max(5.5, Math.abs(dx) * 3.1));
+      } else {
+        f.vx = f.facing * 7.2;
+      }
+      f.standTimer = Math.max(f.standTimer, 0.72);
+      f.standSlot = 2;
+      f.standOffsetX = f.facing * 1.1;
+      this.pushImpact(f.x, Math.max(0.45, f.y + 0.65), skin.auraHex, 'dash', f.facing, f.spiritId, 0.3);
+      return;
+    }
+
+    // Already airborne: cycle fluid continuous mid-air combo chain -> meteor slam finisher!
+    const step = f.airComboStep;
+    const dx = opp.x - f.x;
+    const oppClose = Math.abs(dx) < 4.8;
+    // Gently align altitude toward opponent during air juggle for butter-smooth chaining
+    const altPull = oppClose && opp.y > 0.2 ? Math.max(-2, Math.min(5.5, (opp.y - f.y) * 2.4)) : 0;
+
+    if (step <= 0) {
+      f.airComboStep = 1;
+      f.vy = Math.max(f.vy, 6.8 + altPull * 0.4);
+      if (oppClose) f.vx = f.facing * Math.min(9.5, Math.max(3.6, Math.abs(dx) * 2.6));
+      this.startAction(f, 'air_combo_1');
+    } else if (step === 1) {
+      f.airComboStep = 2;
+      f.vy = Math.max(f.vy, 6.4 + altPull * 0.4);
+      if (oppClose) f.vx = f.facing * Math.min(9.8, Math.max(4.0, Math.abs(dx) * 2.7));
+      this.startAction(f, 'air_combo_2');
+    } else if (step === 2) {
+      f.airComboStep = 3;
+      f.vy = Math.max(f.vy, 6.8 + altPull * 0.45);
+      if (oppClose) f.vx = f.facing * Math.min(10.2, Math.max(4.2, Math.abs(dx) * 2.8));
+      this.startAction(f, 'air_combo_3');
+      f.standTimer = Math.max(f.standTimer, 0.65);
+      f.standSlot = 1;
+      f.standOffsetX = f.facing * 1.15;
+    } else {
+      f.airComboStep = 0;
+      f.vy = Math.min(f.vy, -8.8);
+      if (oppClose) f.vx = f.facing * Math.min(7.5, Math.max(2.8, Math.abs(dx) * 2.0));
+      this.startAction(f, 'air_slam');
+    }
   }
 
   private triggerTeamCombo(f: FighterSimEntity, opp: FighterSimEntity): void {
@@ -1032,9 +1207,10 @@ export class FighterSimEngine {
       };
     });
 
-    this.state.cinematicTimer = 0.68;
-    this.state.cameraZoom = 0.95;
+    this.state.cinematicTimer = 0;
+    this.state.cameraZoom = 0.28;
     this.state.cameraFocusSide = f.id;
+    this.triggerSlowMo(0.68, 0.34);
     this.state.cinematicBanner = {
       side: f.id,
       fighterName: f.name,
@@ -1047,7 +1223,7 @@ export class FighterSimEngine {
       f,
       '5v5 KOMBO KOORDINASI ROH PENJAGA',
       'オラオラオラ!! · 無駄無駄無駄!!',
-      1.75,
+      1.25,
       squadOrder,
     );
     this.pushCallout('team_combo', 'ORA ORA vs MUDA MUDA!', '5 ROH PENJAGA SERENTAK', f.id, 1.5);
@@ -1163,7 +1339,7 @@ export class FighterSimEngine {
     f.standShout = skill.standShout;
     f.standOffsetX = -f.facing * 1.35;
 
-    this.state.cameraZoom = 0.54;
+    this.state.cameraZoom = 0.2;
     this.state.cameraFocusSide = f.id;
     this.pushImpact(f.x, Math.max(1.0, f.y + 1.15), skin.auraHex, 'stand_rush', f.facing, f.spiritId, 0.44);
     this.pushMangaFx(
@@ -1207,6 +1383,7 @@ export class FighterSimEngine {
     f.actionTimer = 0;
     f.actionDuration = (spec?.duration ?? 0.35) / Math.max(0.92, Math.min(1.2, f.speedScale));
     f.hitDone = false;
+    f.attackVariant = (f.attackVariant + 1) % 3;
 
     if (spec?.lungeVx) {
       f.vx = f.facing * spec.lungeVx * f.speedScale;
@@ -1250,9 +1427,10 @@ export class FighterSimEngine {
         f.cooldowns[2] = f.maxCooldowns[2];
         f.heat = Math.max(0, f.heat - 100);
         if (f.isPlayer) this.state.p1Stats.rageUsed += 1;
-        this.state.cinematicTimer = 0.85;
-        this.state.cameraZoom = 1.04;
+        this.state.cinematicTimer = 0;
+        this.state.cameraZoom = 0.34;
         this.state.cameraFocusSide = f.id;
+        this.triggerSlowMo(0.92, 0.28);
         this.state.cinematicBanner = {
           side: f.id,
           fighterName: f.name,
@@ -1264,8 +1442,8 @@ export class FighterSimEngine {
           'rage',
           f,
           skill.name,
-          f.isPlayer ? 'オラオラオラ!! · ULTIMATE CUT!' : '無駄無駄無駄!! · RIVAL ULTIMATE!',
-          1.45,
+          f.isPlayer ? 'オラオラオラ!! · ULTIMATE!' : '無駄無駄無駄!! · RIVAL ULTIMATE!',
+          1.1,
         );
         this.hooks.onSpecialUnleash?.(3, f.spiritId, f.isPlayer);
         this.hooks.onRageStart?.(f.spiritId, !f.isPlayer);
@@ -1297,9 +1475,12 @@ export class FighterSimEngine {
       if (f.comboBufferTimer <= 0) f.comboBuffer = null;
     }
 
-    // Buffer attack, dash & 5v5 Team Combo inputs smoothly
+    // Buffer attack, air combo, dash & 5v5 Team Combo inputs smoothly
     if (input.teamCombo) {
       f.comboBuffer = 'team_combo';
+      f.comboBufferTimer = 0.3;
+    } else if (input.airCombo) {
+      f.comboBuffer = 'air_combo';
       f.comboBufferTimer = 0.3;
     } else if (input.punch) {
       f.comboBuffer = 'punch';
@@ -1348,8 +1529,9 @@ export class FighterSimEngine {
         f.vx = -Math.sign(f.x) * 2.2;
         f.vy = 4.2;
         this.state.hitStopTimer = 0.095;
-        this.state.cameraZoom = 0.55;
+        this.state.cameraZoom = 0.52;
         this.state.cameraFocusSide = f.id;
+        this.triggerSlowMo(0.48, 0.3);
         this.pushImpact(f.x, Math.max(1.2, f.y + 1.0), '#ef4444', 'wall', f.facing, opp.spiritId, 0.5);
         this.pushCallout('wall_splat', 'HANCUR DINDING!', 'WALL SPLAT', opp.id, 0.95);
         this.hooks.onHit?.('wall', opp.spiritId);
@@ -1468,7 +1650,7 @@ export class FighterSimEngine {
       }
 
       // Guard cancel out of recovery frames
-      if (input.block && progress >= 0.5 && f.action !== 'rage_art') {
+      if (input.block && progress >= 0.38 && f.action !== 'rage_art') {
         f.parryWindow = 0.22;
         f.action = input.moveY < -0.45 ? 'crouch_block' : 'block';
         f.vx = 0;
@@ -1477,7 +1659,7 @@ export class FighterSimEngine {
       }
 
       // Dash / Low-Slide cancel to chase juggle or evade cleanly!
-      if ((input.dash || f.comboBuffer === 'dash') && progress >= 0.38 && f.action !== 'rage_art') {
+      if ((input.dash || f.comboBuffer === 'dash') && progress >= 0.3 && f.action !== 'rage_art') {
         f.comboBuffer = null;
         const dir = this.resolveDashDir(f, { ...input, dash: input.dash || 'auto' }) || 'fwd';
         this.triggerDash(f, dir, input.moveY < -0.45);
@@ -1486,9 +1668,9 @@ export class FighterSimEngine {
       }
 
       // Jump cancel out of Launchers (Uppercut / Special2)!
-      if ((f.action === 'uppercut' || f.action === 'special2') && input.moveY > 0.58 && progress >= 0.5) {
+      if ((f.action === 'uppercut' || f.action === 'special2') && input.moveY > 0.54 && progress >= 0.44) {
         f.vy = 15.2;
-        f.vx = input.moveX * 6.8;
+        f.vx = input.moveX * 7.2;
         f.action = 'jump';
         this.updatePhysics(f, dt);
         return;
@@ -1496,26 +1678,38 @@ export class FighterSimEngine {
 
       // Responsive Late-Recovery Movement Cancel (eliminates stiffness at end of swings)
       if (
-        progress >= 0.74 &&
+        progress >= 0.66 &&
         f.y <= 0.05 &&
         f.action !== 'rage_art' &&
-        (Math.abs(input.moveX) > 0.38 || input.moveY > 0.58)
+        (Math.abs(input.moveX) > 0.32 || input.moveY > 0.54)
       ) {
-        if (input.moveY > 0.58) {
+        if (input.moveY > 0.54) {
           f.vy = 15.0;
-          f.vx = input.moveX * 6.6 * f.speedScale;
+          f.vx = input.moveX * 7.0 * f.speedScale;
           f.action = 'jump';
         } else {
           f.action = input.moveX * f.facing > 0 ? 'walk_fwd' : 'walk_back';
-          f.vx = input.moveX * 6.8 * f.speedScale;
+          f.vx = input.moveX * 7.2 * f.speedScale;
         }
         this.updatePhysics(f, dt);
         return;
       }
 
-      // Free-flow Gatling Combo Routes (Any-Order Punch <-> Kick <-> Sweep <-> Uppercut <-> Spirits)
+      // Free-flow Gatling Combo Routes (Any-Order Punch <-> Kick <-> Air Combo <-> Sweep <-> Uppercut <-> Spirits)
       if (this.canCancelIntoCombo(f) && f.comboBuffer && f.action !== 'rage_art') {
-        if (f.action === 'punch1' && f.comboBuffer === 'punch') {
+        if (f.comboBuffer === 'air_combo') {
+          f.comboBuffer = null;
+          this.triggerAirCombo(f, opp);
+        } else if (f.action === 'air_launcher' && (f.comboBuffer === 'punch' || f.comboBuffer === 'kick')) {
+          f.comboBuffer = null;
+          this.triggerAirCombo(f, opp);
+        } else if (
+          (f.action === 'air_combo_1' || f.action === 'air_combo_2' || f.action === 'air_combo_3') &&
+          (f.comboBuffer === 'punch' || f.comboBuffer === 'kick')
+        ) {
+          f.comboBuffer = null;
+          this.triggerAirCombo(f, opp);
+        } else if (f.action === 'punch1' && f.comboBuffer === 'punch') {
           f.comboBuffer = null;
           this.startAction(f, 'punch2');
         } else if (f.action === 'punch2' && f.comboBuffer === 'punch') {
@@ -1566,6 +1760,12 @@ export class FighterSimEngine {
         this.triggerTeamCombo(f, opp);
         return;
       }
+      if (input.airCombo || f.comboBuffer === 'air_combo') {
+        f.comboBuffer = null;
+        this.triggerAirCombo(f, opp);
+        this.updatePhysics(f, dt);
+        return;
+      }
       if (input.punch) {
         this.startAction(f, f.action === 'crouch_slide' || f.action === 'dash_back' ? 'uppercut' : 'punch2');
         this.updatePhysics(f, dt);
@@ -1576,30 +1776,30 @@ export class FighterSimEngine {
         this.updatePhysics(f, dt);
         return;
       }
-      if (input.moveY > 0.62 && f.y <= 0.05) {
+      if (input.moveY > 0.58 && f.y <= 0.05) {
         f.vy = 15.2;
-        f.vx *= 0.85;
+        f.vx *= 0.92;
         f.action = 'jump';
         this.updatePhysics(f, dt);
         return;
       }
       if (f.actionTimer >= f.actionDuration) {
         f.action = f.y > 0.05 ? 'jump' : 'idle';
-        f.vx *= 0.42;
+        f.vx *= 0.52;
       }
       this.updatePhysics(f, dt);
       return;
     }
 
-    // Flexible Airborne Control (Air steer + Fast-Fall + Wall-Jump Rebound + Double Jump Flip + Air Dash + Air Slam)
+    // Full Fluid Airborne Combat (Triple Sky Jump, Air Chase, Air Combos, Air Specials, Air Rage & Air Guard)
     if (f.y > 0.05) {
       if (f.action === 'wall_jump') {
         f.actionTimer += dt;
         if (f.actionTimer >= f.actionDuration) f.action = 'jump';
       }
-      if (Math.abs(input.moveX) > 0.14) {
-        const targetVx = input.moveX * 7.2 * f.speedScale;
-        f.vx += (targetVx - f.vx) * Math.min(1, dt * 10.5);
+      if (Math.abs(input.moveX) > 0.12) {
+        const targetVx = input.moveX * 8.2 * f.speedScale;
+        f.vx += (targetVx - f.vx) * Math.min(1, dt * 14.5);
       }
       // Fast-fall fluid dive
       if (input.moveY < -0.58 && f.vy < 2.5) {
@@ -1611,31 +1811,53 @@ export class FighterSimEngine {
         this.triggerTeamCombo(f, opp);
         return;
       }
+      if (input.rageArt && this.canRageArt(f)) {
+        f.vy = Math.max(f.vy, 3.6);
+        this.startAction(f, 'rage_art', 3);
+        this.updatePhysics(f, dt);
+        return;
+      }
       // Wall Jump Rebound off stage edges!
       const nearWall = Math.abs(f.x) >= STAGE_HALF_X - 0.85;
       if (nearWall && input.moveY > 0.65 && f.vy < 7.5 && f.action !== 'wall_jump') {
         const pushDir = f.x > 0 ? -1 : 1;
         f.action = 'wall_jump';
         f.actionTimer = 0;
-        f.actionDuration = 0.28;
-        f.vx = pushDir * 10.6;
-        f.vy = 14.8;
+        f.actionDuration = 0.26;
+        f.vx = pushDir * 10.8;
+        f.vy = 15.2;
         f.airDashUsed = false;
         this.pushImpact(f.x, f.y + 0.8, '#38bdf8', 'dash', pushDir as 1 | -1, f.spiritId, 0.28);
       } else if (input.dash && !f.airDashUsed) {
         const dir = this.resolveDashDir(f, input) || 'fwd';
         this.triggerDash(f, dir);
-      } else if (input.moveY > 0.72 && f.vy < 5.0 && f.airJumpsLeft > 0) {
-        f.vy = 13.8;
-        f.vx = input.moveX * 6.8;
+      } else if (input.moveY > 0.72 && f.vy < 6.0 && f.airJumpsLeft > 0) {
+        f.vy = 14.5;
+        f.vx = input.moveX * 7.2 * f.speedScale;
         f.airJumpsLeft -= 1;
         f.action = 'jump';
-      } else if (input.punch) {
-        this.startAction(f, 'air_slam');
-      } else if (input.kick) {
-        this.startAction(f, 'kick_air');
+      } else if (input.block) {
+        if (f.action !== 'block') f.parryWindow = 0.22;
+        f.action = 'block';
+        f.vy = Math.max(f.vy, -3.2);
+      } else if (input.special2 && this.canUseSpecial(f, 2)) {
+        f.vy = Math.max(f.vy, 4.4);
+        this.startSpecialReady(f, opp, 'special2');
       } else if (input.special1 && this.canUseSpecial(f, 1)) {
+        f.vy = Math.max(f.vy, 4.4);
         this.startSpecialReady(f, opp, 'special1');
+      } else if (input.airCombo || f.comboBuffer === 'air_combo') {
+        f.comboBuffer = null;
+        this.triggerAirCombo(f, opp);
+      } else if (input.punch) {
+        if (input.moveY < -0.35) {
+          this.startAction(f, 'air_slam');
+        } else {
+          this.triggerAirCombo(f, opp);
+        }
+      } else if (input.kick) {
+        f.vy = Math.max(f.vy, 5.2);
+        this.startAction(f, 'kick_air');
       }
       this.updatePhysics(f, dt);
       if (f.y <= 0.01 && !this.isBusyAttack(f.action)) {
@@ -1685,6 +1907,11 @@ export class FighterSimEngine {
       this.startSpecialReady(f, opp, 'special1');
       return;
     }
+    if (input.airCombo || f.comboBuffer === 'air_combo') {
+      f.comboBuffer = null;
+      this.triggerAirCombo(f, opp);
+      return;
+    }
     if (input.punch || f.comboBuffer === 'punch') {
       f.comboBuffer = null;
       if (input.moveY < -0.42) this.startAction(f, 'uppercut');
@@ -1707,17 +1934,18 @@ export class FighterSimEngine {
 
     // Responsive Jump / Crouch / Smooth Analog Walk / Special Brace hold
     if (input.moveY > 0.52 && f.y <= 0.02) {
-      f.vy = 15.2;
-      f.vx = input.moveX * 7.0 * f.speedScale;
+      f.vy = 16.0;
+      f.vx = input.moveX * 7.4 * f.speedScale;
       f.action = 'jump';
     } else if (input.moveY < -0.48) {
       f.action = 'crouch';
       // Fluid crouch creep
       f.vx = Math.abs(input.moveX) > 0.22 ? input.moveX * 3.1 : f.vx * Math.pow(0.08, dt);
-    } else if (Math.abs(input.moveX) > 0.12) {
-      const moveSpeed = (input.moveX * f.facing > 0 ? 7.4 : 6.4) * f.speedScale;
+    } else if (Math.abs(input.moveX) > 0.1) {
+      const moveSpeed = (input.moveX * f.facing > 0 ? 7.8 : 6.8) * f.speedScale;
       const targetVx = input.moveX * moveSpeed;
-      f.vx += (targetVx - f.vx) * Math.min(1, dt * 20);
+      const turning = f.vx !== 0 && Math.sign(targetVx) !== Math.sign(f.vx);
+      f.vx += (targetVx - f.vx) * Math.min(1, dt * (turning ? 28 : 22));
       f.action = input.moveX * f.facing > 0 ? 'walk_fwd' : 'walk_back';
     } else if (f.action === 'special_brace') {
       f.actionTimer += dt;
@@ -1734,23 +1962,49 @@ export class FighterSimEngine {
   }
 
   private updatePhysics(f: FighterSimEntity, dt: number): void {
+    if (!Number.isFinite(f.x)) f.x = f.isPlayer ? -3.2 : 3.2;
+    if (!Number.isFinite(f.y)) f.y = 0;
+    if (!Number.isFinite(f.vx)) f.vx = 0;
+    if (!Number.isFinite(f.vy)) f.vy = 0;
+
+    f.vx = Math.max(-28, Math.min(28, f.vx));
+    f.vy = Math.max(-28, Math.min(24, f.vy));
+
     const wasAirborne = f.y > 0.04;
     f.x += f.vx * dt;
     if (f.y > 0 || f.vy > 0) {
-      f.vy += GRAVITY * dt;
+      const airHangFactor =
+        f.action === 'air_combo_1' ||
+        f.action === 'air_combo_2' ||
+        f.action === 'air_combo_3'
+          ? 0.36
+          : f.action === 'air_launcher' ||
+              f.action === 'kick_air' ||
+              f.action === 'special1' ||
+              f.action === 'special2' ||
+              f.action === 'rage_art'
+            ? 0.62
+            : 1.0;
+      f.vy += GRAVITY * airHangFactor * dt;
       f.y += f.vy * dt;
+      if (f.y > STAGE_MAX_Y) {
+        f.y = STAGE_MAX_Y;
+        if (f.vy > 0) f.vy = 0;
+      }
       if (f.y <= 0) {
         f.y = 0;
         f.vy = 0;
-        f.airJumpsLeft = 1;
+        f.airJumpsLeft = 2;
         f.airDashUsed = false;
+        f.airComboStep = 0;
         if (wasAirborne) {
           f.justLanded = 0.22;
         }
       }
     } else {
-      f.airJumpsLeft = 1;
+      f.airJumpsLeft = 2;
       f.airDashUsed = false;
+      f.airComboStep = 0;
     }
     if (f.x < -STAGE_HALF_X) {
       f.x = -STAGE_HALF_X;
@@ -1771,14 +2025,21 @@ export class FighterSimEngine {
     ) {
       return;
     }
-    if (Math.abs(a.y - b.y) > 1.7) return;
+    if (Math.abs(a.y - b.y) > 1.75) return;
     const dx = b.x - a.x;
     const absDx = Math.abs(dx);
     if (absDx < FIGHTER_MIN_SEP) {
-      const overlap = (FIGHTER_MIN_SEP - absDx) * 0.5;
+      const totalOverlap = FIGHTER_MIN_SEP - absDx;
+      const half = totalOverlap * 0.5;
       const sign = dx >= 0 ? 1 : -1;
-      a.x = Math.max(-STAGE_HALF_X, Math.min(STAGE_HALF_X, a.x - sign * overlap));
-      b.x = Math.max(-STAGE_HALF_X, Math.min(STAGE_HALF_X, b.x + sign * overlap));
+      const rawA = a.x - sign * half;
+      const rawB = b.x + sign * half;
+      const clampedA = Math.max(-STAGE_HALF_X, Math.min(STAGE_HALF_X, rawA));
+      const clampedB = Math.max(-STAGE_HALF_X, Math.min(STAGE_HALF_X, rawB));
+      const overflowA = clampedA - rawA;
+      const overflowB = clampedB - rawB;
+      a.x = Math.max(-STAGE_HALF_X, Math.min(STAGE_HALF_X, clampedA + overflowB));
+      b.x = Math.max(-STAGE_HALF_X, Math.min(STAGE_HALF_X, clampedB + overflowA));
     }
   }
 
@@ -1792,7 +2053,8 @@ export class FighterSimEngine {
 
     const dx = (def.x - att.x) * att.facing;
     const dy = Math.abs(def.y - att.y);
-    if (dx < -0.35 || dx > spec.range || dy > (spec.isRage ? 3.8 : 2.45)) return;
+    const maxDy = spec.isRage ? 4.2 : att.y > 0.3 && def.y > 0.3 ? 3.05 : 2.55;
+    if (dx < -0.35 || dx > spec.range || dy > maxDy) return;
 
     att.hitDone = true;
     const impactX = (att.x + def.x) * 0.5;
@@ -1814,6 +2076,7 @@ export class FighterSimEngine {
       att.action = 'hitstun';
       att.vx = -att.facing * 3.8;
       this.state.hitStopTimer = 0.11;
+      this.triggerSlowMo(0.48, 0.28);
       if (def.isPlayer) this.state.p1Stats.parries += 1;
       this.pushImpact(impactX, impactY, '#facc15', 'parry', att.facing, def.spiritId, 0.45);
       this.pushCallout('parry', 'PARRY!', 'TANGKIS SEMPURNA', def.id, 0.9);
@@ -1838,6 +2101,7 @@ export class FighterSimEngine {
         def.action = 'hitstun';
         def.hitStunTimer = 0.85;
         this.state.hitStopTimer = 0.12;
+        this.triggerSlowMo(0.56, 0.28);
         this.pushCallout('guard_break', 'PERTAHANAN PECAH!', 'GUARD BREAK', att.id, 1.05);
         this.pushImpact(impactX, impactY, '#f97316', 'heavy', att.facing, att.spiritId, 0.5);
         this.hooks.onHit?.('heavy', att.spiritId);
@@ -1877,18 +2141,33 @@ export class FighterSimEngine {
 
     this.state.hitStopTimer = spec.hitStop * (isCounter ? 1.25 : 1.0);
     if (spec.isRage) {
-      this.state.cameraZoom = 0.85;
+      this.state.cameraZoom = 0.52;
       this.state.cameraFocusSide = def.id;
-    } else if (spec.isLauncher || isCounter) {
-      this.state.cameraZoom = 0.42;
+      this.triggerSlowMo(0.55, 0.26);
+    } else if (isCounter) {
+      this.state.cameraZoom = 0.34;
+      this.state.cameraFocusSide = def.id;
+      this.triggerSlowMo(0.38, 0.34);
+    } else if (att.y > 1.1 && def.y > 1.1 && (spec.isLauncher || spec.damage >= 100)) {
+      this.state.cameraZoom = 0.38;
+      this.state.cameraFocusSide = def.id;
+      this.triggerSlowMo(0.42, 0.32);
+    } else if (spec.isLauncher) {
+      this.state.cameraZoom = 0.32;
       this.state.cameraFocusSide = def.id;
     }
 
     if (spec.isLauncher || spec.isSweep || spec.isAirSlam || def.y > 0.25) {
       def.action = 'launched';
       def.vx = att.facing * spec.knockX;
-      def.vy = Math.max(spec.knockY, def.y > 0.25 ? 8.2 : spec.knockY);
+      def.vy = Math.max(spec.knockY, def.y > 0.25 ? 8.6 : spec.knockY);
       def.juggleCount += 1;
+      if (spec.isAirChase) {
+        // Keep attacker right alongside the sky-launched enemy for effortless continuous air combo!
+        att.vy = Math.max(att.vy, 14.2);
+        att.vx = att.facing * Math.max(3.6, spec.knockX * 1.15);
+        this.triggerSlowMo(0.32, 0.42);
+      }
     } else {
       def.action = 'hitstun';
       def.hitStunTimer = spec.hitStun * (isCounter ? 1.2 : 1.0);
@@ -2023,6 +2302,8 @@ export class FighterSimEngine {
 
   private finishRoundByTimeout(): void {
     const s = this.state;
+    this.rageSlowMoTimer = 0;
+    s.slowMoScale = 1;
     const p1Pct = s.p1.hp / s.p1.maxHp;
     const p2Pct = s.p2.hp / s.p2.maxHp;
     if (p1Pct >= p2Pct) s.p1.roundsWon += 1;
@@ -2033,6 +2314,8 @@ export class FighterSimEngine {
 
   private finishRound(): void {
     const s = this.state;
+    this.rageSlowMoTimer = 0;
+    s.slowMoScale = 1;
     const winner = s.p1.hp > s.p2.hp ? s.p1 : s.p2;
     winner.roundsWon += 1;
     winner.action = 'victory';

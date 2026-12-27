@@ -196,7 +196,7 @@ export const SkinSkillSimulator3D: React.FC<SkinSkillSimulator3DProps> = ({
       const mats = new Set<THREE.Material>();
       root.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
-          if (obj.geometry) geos.add(obj.geometry);
+          if (obj.geometry && !obj.geometry.userData?.shared) geos.add(obj.geometry);
           if (Array.isArray(obj.material)) {
             obj.material.forEach((m) => mats.add(m));
           } else if (obj.material) {

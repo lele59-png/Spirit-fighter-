@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import { SkillKind, SpiritId } from '../types/game.ts';
+import {
+  getFighterSuitTextures,
+  getHairTexture,
+  getHumanFaceTexture,
+  getStandArmorTextures,
+} from './fighterTextures.ts';
 
 export interface FighterRig {
   group: THREE.Group;
@@ -56,18 +62,19 @@ export interface FighterRigOptions {
 }
 
 /**
- * Generates an organic LatheGeometry from [radius, y] control points interpolated
- * smoothly via CatmullRomCurve3 so torsos, muscles, calves, and limbs look sculpted
- * rather than blocky stacked boxes or cylinders.
+ * Generates a continuous organic LatheGeometry from [radius, y] control points
+ * with smooth SplineCurve interpolation.
  */
 function createSculptedLathe(
   points: Array<[number, number]>,
-  radialSegs = 20,
-  curveSamples = 18,
+  radialSegs = 16,
+  curveSamples = 12,
   scaleX = 1,
   scaleZ = 1,
 ): THREE.LatheGeometry {
-  const curve = new THREE.SplineCurve(points.map(([r, y]) => new THREE.Vector2(Math.max(0.002, r), y)));
+  const curve = new THREE.SplineCurve(
+    points.map(([r, y]) => new THREE.Vector2(Math.max(0.002, r), y)),
+  );
   const sampled = curve.getPoints(curveSamples);
   const geo = new THREE.LatheGeometry(sampled, radialSegs);
   if (scaleX !== 1 || scaleZ !== 1) {
@@ -77,280 +84,255 @@ function createSculptedLathe(
   return geo;
 }
 
-/** Sculpted human martial-artist hand with palm, thumb, and 4 articulated fingers */
-function buildAnatomicalHand(
-  skinMat: THREE.Material,
-  wrapMat: THREE.Material,
-  side: -1 | 1,
-  scale = 1,
-): THREE.Group {
-  const hand = new THREE.Group();
-  hand.scale.setScalar(scale);
+/**
+ * Creates a single continuous vertex-sculpted anatomical torso (pectoral fullness,
+ * ribcage sweep, tapered waist, lat flare, sculpted back spine valley) — zero glued spheres!
+ */
+function createSculptedTorsoGeo(
+  scaleX: number,
+  scaleZ: number,
+  height: number,
+  waistR: number,
+  chestR: number,
+): THREE.BufferGeometry {
+  const geo = createSculptedLathe(
+    [
+      [waistR * 0.92, 0],
+      [waistR, height * 0.22],
+      [chestR * 0.88, height * 0.48],
+      [chestR * 1.04, height * 0.72],
+      [chestR * 0.96, height * 0.88],
+      [waistR * 0.62, height],
+    ],
+    22,
+    14,
+    scaleX,
+    scaleZ,
+  );
 
-  // Tapered palm
-  const palmGeo = new THREE.SphereGeometry(0.088, 14, 10);
-  palmGeo.scale(0.85, 1.15, 0.52);
-  const palm = new THREE.Mesh(palmGeo, wrapMat);
-  palm.position.set(0, -0.05, 0);
-  hand.add(palm);
+  // Align Lathe u=0.5 cleanly to front (+Z) and sculpt pectorals, abs, & back curve into vertices
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const uv = geo.attributes.uv as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    const y = pos.getY(i);
+    let z = pos.getZ(i);
+    const yn = y / Math.max(0.01, height);
+    const frontFactor = z > 0 ? z / Math.max(0.01, chestR * scaleZ) : 0;
 
-  // Knuckle ridge
-  const knuckle = new THREE.Mesh(new THREE.CapsuleGeometry(0.032, 0.09, 6, 10), wrapMat);
-  knuckle.rotation.z = Math.PI / 2;
-  knuckle.position.set(0, -0.105, 0.014);
-  hand.add(knuckle);
+    if (frontFactor > 0.1) {
+      // Sculpt natural pectoral swell (upper chest)
+      const pecY = Math.exp(-Math.pow((yn - 0.72) / 0.16, 2));
+      const pecX = Math.exp(-Math.pow((Math.abs(x) - chestR * scaleX * 0.44) / (chestR * scaleX * 0.42), 2));
+      z += pecY * pecX * 0.068 * scaleZ;
 
-  // 4 Slightly curled combat fingers
-  const fingerOffsets = [-0.048, -0.016, 0.016, 0.048];
-  const fingerLens = [0.072, 0.084, 0.078, 0.062];
-  fingerOffsets.forEach((fx, idx) => {
-    const fGeo = new THREE.CapsuleGeometry(0.015, fingerLens[idx], 5, 8);
-    const f = new THREE.Mesh(fGeo, skinMat);
-    f.position.set(fx, -0.135 - fingerLens[idx] * 0.25, 0.028);
-    f.rotation.x = 0.55;
-    hand.add(f);
-  });
+      // Subtle sternum groove between pectorals
+      const sternum = Math.exp(-Math.pow(x / (chestR * scaleX * 0.14), 2));
+      z -= pecY * sternum * 0.025 * scaleZ;
 
-  // Opposable Thumb tucked into combat fist
-  const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.018, 0.065, 5, 8), skinMat);
-  thumb.position.set(-side * 0.068, -0.075, 0.045);
-  thumb.rotation.set(0.45, 0, side * 0.65);
-  hand.add(thumb);
+      // Natural abdominal taper & fullness
+      const abY = Math.exp(-Math.pow((yn - 0.34) / 0.2, 2));
+      const abX = Math.exp(-Math.pow(x / (waistR * scaleX * 0.62), 2));
+      z += abY * abX * 0.028 * scaleZ;
+    } else if (z < 0) {
+      // Subtle sculpted shoulder blades & spine valley on back
+      const bladeY = Math.exp(-Math.pow((yn - 0.72) / 0.18, 2));
+      const spine = Math.exp(-Math.pow(x / (chestR * scaleX * 0.16), 2));
+      z += bladeY * spine * 0.022 * scaleZ;
+    }
 
-  return hand;
+    // Subtle heroic clavicle / deltoid slope widening
+    if (yn > 0.62 && yn < 0.88) {
+      x *= 1 + Math.sin(((yn - 0.62) / 0.26) * Math.PI) * 0.07;
+    }
+
+    pos.setXYZ(i, x, y, z);
+    // Remap UV so front (+Z) sits squarely at u=0.5 for crisp chest emblems & lapels
+    const angle = Math.atan2(x, z);
+    uv.setX(i, 0.5 + angle / (Math.PI * 2));
+  }
+  geo.computeVertexNormals();
+  return geo;
 }
 
-/** Sculpted anatomical combat boot with rounded heel, contoured instep, arched sole & curved toe box */
-function buildAnatomicalBoot(
-  bootMat: THREE.Material,
-  soleMat: THREE.Material,
-  trimMat: THREE.Material,
-): THREE.Group {
-  const foot = new THREE.Group();
+/**
+ * Single continuous vertex-sculpted humanoid head mapped so the painted face texture
+ * (nose, lips, glowing eyes, brows, cheekbones) sits accurately across +Z front.
+ */
+function createSculptedHeadGeo(radius: number): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(radius, 22, 18);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const uv = geo.attributes.uv as THREE.BufferAttribute;
 
-  // Ankle collar & heel cup
-  const ankle = new THREE.Mesh(
-    createSculptedLathe(
-      [
-        [0.095, 0.14],
-        [0.09, 0.06],
-        [0.105, 0.0],
-      ],
-      16,
-      10,
-      0.92,
-      1.12,
-    ),
-    bootMat,
-  );
-  ankle.position.set(0, -0.02, -0.02);
-  foot.add(ankle);
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
 
-  // Sculpted foot bridge & rounded toe box
-  const upperGeo = new THREE.CapsuleGeometry(0.092, 0.19, 8, 14);
+    const yn = y / radius; // -1 chin .. +1 crown
+    const zn = z / radius;
+    const xn = x / radius;
+
+    // Human ovoid proportions
+    x *= 0.86;
+    y *= 1.09;
+    z *= 0.96;
+
+    // Taper lower jaw into chiseled anime/Tekken chin (zero balloon sphere!)
+    if (yn < 0.05) {
+      const jawT = Math.min(1, (0.05 - yn) / 1.05);
+      x *= 1 - jawT * 0.34;
+      if (zn > 0) {
+        z += Math.pow(jawT, 1.3) * (1 - Math.abs(xn)) * radius * 0.14;
+      } else {
+        // Tuck underside of skull smoothly into neck
+        z *= 1 - jawT * 0.28;
+      }
+    }
+
+    // Push out subtle brow ridge & nose bridge directly inside head vertices
+    if (zn > 0.25) {
+      const noseH = Math.exp(-Math.pow((yn - -0.08) / 0.24, 2));
+      const noseW = Math.exp(-Math.pow(xn / 0.2, 2));
+      z += noseH * noseW * radius * 0.2;
+
+      const browH = Math.exp(-Math.pow((yn - 0.24) / 0.11, 2));
+      const browW = Math.exp(-Math.pow(xn / 0.56, 2));
+      z += browH * browW * radius * 0.08;
+
+      // Subtle cheekbone contour
+      const cheekH = Math.exp(-Math.pow((yn - -0.1) / 0.18, 2));
+      const cheekW = Math.exp(-Math.pow((Math.abs(xn) - 0.48) / 0.22, 2));
+      z += cheekH * cheekW * radius * 0.05;
+    }
+
+    pos.setXYZ(i, x, y, z);
+
+    // Front planar UV projection for crisp face painting across front hemisphere
+    const angle = Math.atan2(x, Math.max(0.0001, z));
+    const u = THREE.MathUtils.clamp(0.5 + (angle / Math.PI) * 0.85, 0.02, 0.98);
+    const v = THREE.MathUtils.clamp(0.5 + (yn * 0.48), 0.02, 0.98);
+    uv.setXY(i, u, v);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Swept beveled ExtrudeGeometry wing feather / blade for armored Spirits & weapons */
+function createExtrudedBladeGeo(length: number, width: number, curveOffset: number, depth: number): THREE.ExtrudeGeometry {
+  const s = new THREE.Shape();
+  s.moveTo(0, 0);
+  s.quadraticCurveTo(width * 0.9, length * 0.35, curveOffset, length);
+  s.quadraticCurveTo(-width * 0.35, length * 0.55, 0, 0);
+  const g = new THREE.ExtrudeGeometry(s, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: depth * 0.45,
+    bevelSize: depth * 0.4,
+    bevelSegments: 2,
+    curveSegments: 10,
+  });
+  g.center();
+  return g;
+}
+
+/** Beveled curved armor plate (gauntlet / shield / pauldron trim) */
+function createArmorShieldGeo(w: number, h: number, depth: number): THREE.ExtrudeGeometry {
+  const s = new THREE.Shape();
+  s.moveTo(0, h * 0.5);
+  s.lineTo(w * 0.5, h * 0.22);
+  s.quadraticCurveTo(w * 0.46, -h * 0.25, 0, -h * 0.5);
+  s.quadraticCurveTo(-w * 0.46, -h * 0.25, -w * 0.5, h * 0.22);
+  s.closePath();
+  const g = new THREE.ExtrudeGeometry(s, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: depth * 0.38,
+    bevelSize: depth * 0.32,
+    bevelSegments: 2,
+  });
+  g.center();
+  return g;
+}
+
+/** Curved flowing hair silhouette cap (cohesive anime warrior mane instead of spiky cones) */
+function createFlowingHairGeo(radius: number, spiritId: SpiritId): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(radius * 1.08, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.62);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    const angle = Math.atan2(x, z);
+    const edge = Math.min(1, Math.max(0, 1 - y / radius));
+
+    // Sculpt flowing swept locks around hairline & back
+    const wave =
+      spiritId === 'guruh' || spiritId === 'bara'
+        ? Math.sin(angle * 7) * 0.08 + Math.max(0, -z / radius) * 0.42
+        : spiritId === 'panah'
+          ? Math.cos(angle * 5) * 0.06 + Math.max(0, -z / radius) * 0.55
+          : Math.sin(angle * 6) * 0.07 + Math.max(0, -z / radius) * 0.28;
+
+    x *= 0.92 + edge * 0.08;
+    y *= 1.05;
+    z *= 1.02 + edge * wave;
+    if (z < -radius * 0.2) {
+      y -= edge * (spiritId === 'panah' ? 0.16 : 0.08);
+    }
+    pos.setXYZ(i, x, y, z);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Shared cached anatomical geometries to cut creation cost & boost FPS across 5v5 fights */
+function markShared<T extends THREE.BufferGeometry>(g: T): T {
+  g.userData.shared = true;
+  return g;
+}
+
+const _fighterHeadGeo = markShared(createSculptedHeadGeo(0.22));
+const _standHeadGeo = markShared(createSculptedHeadGeo(0.32));
+const _wingBladeLargeGeo = markShared(createExtrudedBladeGeo(1.75, 0.36, 0.42, 0.045));
+const _wingBladeMedGeo = markShared(createExtrudedBladeGeo(1.38, 0.3, 0.32, 0.04));
+const _shieldPlateGeo = markShared(createArmorShieldGeo(0.88, 1.15, 0.08));
+const _chestCrestGeo = markShared(createArmorShieldGeo(0.46, 0.48, 0.06));
+const _orbitPlateGeo = markShared(createArmorShieldGeo(0.28, 0.62, 0.04));
+const _kerisBladeGeo = markShared(createExtrudedBladeGeo(0.76, 0.1, 0.12, 0.025));
+const _standBladeGeo = markShared(createExtrudedBladeGeo(1.32, 0.18, 0.22, 0.04));
+const _bowArcGeo = markShared(new THREE.TorusGeometry(0.48, 0.028, 8, 22, Math.PI));
+
+/** Compact anatomical wrapped combat fist (1–2 smooth meshes instead of 10 tiny capsules!) */
+function buildCombatFist(mat: THREE.Material, cuffMat: THREE.Material, scale = 1): THREE.Group {
+  const g = new THREE.Group();
+  g.scale.setScalar(scale);
+  const fistGeo = new THREE.SphereGeometry(0.088, 12, 10);
+  fistGeo.scale(0.86, 1.05, 0.92);
+  const fist = new THREE.Mesh(fistGeo, mat);
+  fist.position.set(0, -0.055, 0.01);
+  const knuckleRidge = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.04, 0.065), cuffMat);
+  knuckleRidge.position.set(0, -0.095, 0.032);
+  g.add(fist, knuckleRidge);
+  return g;
+}
+
+/** Smooth anatomical combat boot */
+function buildCombatBoot(bootMat: THREE.Material, soleMat: THREE.Material): THREE.Group {
+  const g = new THREE.Group();
+  const upperGeo = new THREE.CapsuleGeometry(0.086, 0.19, 6, 12);
   upperGeo.scale(0.95, 0.72, 1.0);
   const upper = new THREE.Mesh(upperGeo, bootMat);
   upper.rotation.x = Math.PI / 2 + 0.06;
-  upper.position.set(0, -0.035, 0.085);
-  foot.add(upper);
+  upper.position.set(0, -0.032, 0.082);
 
-  // Tapered athletic sole with heel drop
-  const soleGeo = new THREE.CapsuleGeometry(0.098, 0.21, 6, 14);
+  const soleGeo = new THREE.CapsuleGeometry(0.092, 0.21, 5, 10);
   soleGeo.scale(1.0, 0.34, 1.0);
   const sole = new THREE.Mesh(soleGeo, soleMat);
   sole.rotation.x = Math.PI / 2;
-  sole.position.set(0, -0.076, 0.082);
-  foot.add(sole);
-
-  // Sleek shin-guard strap
-  const strap = new THREE.Mesh(new THREE.TorusGeometry(0.098, 0.016, 6, 16), trimMat);
-  strap.rotation.x = Math.PI / 2 - 0.15;
-  strap.position.set(0, 0.07, 0.01);
-  foot.add(strap);
-
-  return foot;
-}
-
-/** Sculpted human head with defined cranium, jawline, cheekbones, nose, brow, ears, eyes & layered hair */
-function buildSculptedHumanHead(opts: {
-  skinMat: THREE.Material;
-  hairMat: THREE.Material;
-  trimMat: THREE.Material;
-  eyeGlowMat: THREE.Material;
-  spiritId: SpiritId;
-  isChallenger: boolean;
-  scale?: number;
-}): { headPivot: THREE.Group; headMesh: THREE.Mesh } {
-  const { skinMat, hairMat, trimMat, eyeGlowMat, spiritId, isChallenger, scale = 1 } = opts;
-
-  const headPivot = new THREE.Group();
-  headPivot.scale.setScalar(scale);
-
-  // Anatomical neck sternocleidomastoid column
-  const neck = new THREE.Mesh(
-    createSculptedLathe(
-      [
-        [0.125, -0.02],
-        [0.102, 0.07],
-        [0.108, 0.15],
-      ],
-      16,
-      8,
-      0.95,
-      1.05,
-    ),
-    skinMat,
-  );
-  headPivot.add(neck);
-
-  // Sculpted Cranium (ovoid, slightly elongated back-to-front)
-  const craniumGeo = new THREE.SphereGeometry(0.225, 22, 18);
-  craniumGeo.scale(0.88, 1.04, 0.98);
-  const headMesh = new THREE.Mesh(craniumGeo, skinMat);
-  headMesh.position.set(0, 0.275, 0.01);
-  headMesh.castShadow = true;
-  headPivot.add(headMesh);
-
-  // Sculpted Jawline & Chin (distinct anime/Tekken chiseled jaw rather than ball head)
-  const jawGeo = createSculptedLathe(
-    [
-      [0.055, -0.08],
-      [0.135, -0.02],
-      [0.185, 0.06],
-      [0.195, 0.12],
-    ],
-    18,
-    10,
-    0.84,
-    0.98,
-  );
-  const jaw = new THREE.Mesh(jawGeo, skinMat);
-  jaw.position.set(0, 0.175, 0.028);
-  jaw.rotation.x = 0.08;
-  headPivot.add(jaw);
-
-  // Sculpted Nose Bridge + Tip
-  const noseGeo = new THREE.ConeGeometry(0.026, 0.088, 8);
-  noseGeo.scale(0.75, 1, 1.15);
-  const nose = new THREE.Mesh(noseGeo, skinMat);
-  nose.position.set(0, 0.245, 0.228);
-  nose.rotation.x = 0.36;
-  headPivot.add(nose);
-
-  // Defined Brow Ridge + Intense Martial Eyebrows
-  const browMat = hairMat;
-  [-1, 1].forEach((side) => {
-    const eyeSocket = new THREE.Mesh(
-      new THREE.SphereGeometry(0.036, 10, 8),
-      new THREE.MeshBasicMaterial({ color: '#09090d' }),
-    );
-    eyeSocket.scale.set(1.25, 0.62, 0.55);
-    eyeSocket.position.set(side * 0.072, 0.275, 0.196);
-
-    const iris = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 8), eyeGlowMat);
-    iris.scale.set(1.05, 0.72, 0.5);
-    iris.position.set(side * 0.072, 0.275, 0.205);
-
-    const brow = new THREE.Mesh(new THREE.CapsuleGeometry(0.012, 0.058, 4, 8), browMat);
-    brow.rotation.z = Math.PI / 2 - side * 0.22;
-    brow.position.set(side * 0.074, 0.304, 0.206);
-
-    // Sculpted Ear
-    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.042, 10, 8), skinMat);
-    ear.scale.set(0.38, 1.12, 0.72);
-    ear.position.set(side * 0.198, 0.26, -0.01);
-    ear.rotation.y = side * 0.25;
-
-    headPivot.add(eyeSocket, iris, brow, ear);
-  });
-
-  // Sculpted Hair Volume & Layered Dynamic Strands (zero single cones or cubes!)
-  const hairCapGeo = new THREE.SphereGeometry(0.238, 20, 16, 0, Math.PI * 2, 0, Math.PI * 0.62);
-  hairCapGeo.scale(0.92, 1.05, 1.03);
-  const hairCap = new THREE.Mesh(hairCapGeo, spiritId === 'benteng' ? trimMat : hairMat);
-  hairCap.position.set(0, 0.295, -0.01);
-  hairCap.rotation.x = -0.18;
-  headPivot.add(hairCap);
-
-  // Sculpted curved hair locks / bangs / martial headband
-  const strandCount = spiritId === 'bayang' ? 7 : 6;
-  for (let i = 0; i < strandCount; i++) {
-    const t = (i / (strandCount - 1)) * 2 - 1;
-    const lockGeo = createSculptedLathe(
-      [
-        [0.055, 0],
-        [0.046, 0.1],
-        [0.024, 0.21],
-        [0.004, 0.28],
-      ],
-      10,
-      8,
-    );
-    const lock = new THREE.Mesh(lockGeo, hairMat);
-    if (spiritId === 'guruh' || spiritId === 'bara') {
-      // Swept-back fierce anime warrior spikes
-      lock.position.set(t * 0.13, 0.44, -0.04 - Math.abs(t) * 0.05);
-      lock.rotation.set(-0.75 - Math.abs(t) * 0.2, 0, -t * 0.48);
-    } else if (spiritId === 'panah') {
-      // Flowing sleek ponytail/bangs
-      lock.position.set(t * 0.12, 0.42, -0.08);
-      lock.rotation.set(-1.15, 0, -t * 0.35);
-    } else {
-      // Layered assassin/grappler locks
-      lock.position.set(t * 0.14, 0.42, 0.02 - Math.abs(t) * 0.08);
-      lock.rotation.set(0.35 - Math.abs(t) * 0.5, 0, -t * 0.55);
-    }
-    headPivot.add(lock);
-  }
-
-  // Distinct Spirit Archetype Headpiece / Mask / Headband
-  if (spiritId === 'guruh') {
-    const headband = new THREE.Mesh(new THREE.TorusGeometry(0.205, 0.022, 8, 24), trimMat);
-    headband.rotation.x = Math.PI / 2 - 0.12;
-    headband.position.set(0, 0.345, 0.01);
-    const badge = new THREE.Mesh(new THREE.OctahedronGeometry(0.045, 1), trimMat);
-    badge.scale.set(1.2, 0.85, 0.45);
-    badge.position.set(0, 0.365, 0.215);
-    headPivot.add(headband, badge);
-  } else if (spiritId === 'bayang') {
-    // Sleek stealth shinobi face-veil covering lower jaw
-    const mask = new THREE.Mesh(
-      createSculptedLathe(
-        [
-          [0.08, -0.04],
-          [0.165, 0.03],
-          [0.19, 0.1],
-        ],
-        18,
-        8,
-        0.88,
-        1.04,
-      ),
-      new THREE.MeshStandardMaterial({ color: '#12121a', roughness: 0.78, metalness: 0.15 }),
-    );
-    mask.position.set(0, 0.165, 0.034);
-    headPivot.add(mask);
-  } else if (spiritId === 'benteng' || isChallenger) {
-    // Curved samurai/oni brow horns
-    const hornGeo = createSculptedLathe(
-      [
-        [0.042, 0],
-        [0.028, 0.09],
-        [0.012, 0.19],
-        [0.003, 0.25],
-      ],
-      10,
-      8,
-    );
-    [-1, 1].forEach((side) => {
-      const horn = new THREE.Mesh(hornGeo, trimMat);
-      horn.position.set(side * 0.145, 0.41, 0.12);
-      horn.rotation.set(0.45, 0, -side * 0.52);
-      headPivot.add(horn);
-    });
-  }
-
-  return { headPivot, headMesh };
+  sole.position.set(0, -0.072, 0.08);
+  g.add(upper, sole);
+  return g;
 }
 
 export function buildArticulatedFighterRig(
@@ -367,417 +349,307 @@ export function buildArticulatedFighterRig(
   const bodyPivot = new THREE.Group();
   group.add(bodyPivot);
 
-  // Realistic PBR material differentiation (cloth sheen, skin subsurface sheen, brushed armor)
-  const bodyMat = new THREE.MeshPhysicalMaterial({
-    color: primaryHex,
-    roughness: 0.56,
-    metalness: 0.22,
-    sheen: 0.45,
-    sheenRoughness: 0.6,
-  });
-  const darkUnderMat = new THREE.MeshPhysicalMaterial({
-    color: '#12131c',
-    roughness: 0.72,
-    metalness: 0.14,
-    sheen: 0.25,
-  });
-  const trimMat = new THREE.MeshPhysicalMaterial({
-    color: trimHex,
-    roughness: 0.24,
-    metalness: 0.86,
-    clearcoat: 0.55,
-    clearcoatRoughness: 0.2,
-    emissive: trimHex,
-    emissiveIntensity: 0.22,
-  });
-  const skinMat = new THREE.MeshPhysicalMaterial({
-    color: isChallenger && powerScale >= 1.35 ? '#c69378' : '#e4b393',
-    roughness: 0.54,
-    metalness: 0.04,
-    sheen: 0.2,
-    sheenColor: new THREE.Color('#ffcdb2'),
-  });
-  const hairMat = new THREE.MeshStandardMaterial({
-    color: team === 'blue' ? '#172030' : '#2d0912',
-    roughness: 0.42,
+  // Cached procedural PBR textures (painted face, woven cloth suit, hair strands)
+  const suitTex = getFighterSuitTextures(primaryHex, trimHex, isChallenger);
+  const faceTex = getHumanFaceTexture(isChallenger, spiritId, powerScale);
+  const hairHex = team === 'blue' ? '#172235' : '#310a15';
+  const hairTex = getHairTexture(hairHex);
+
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    map: suitTex.map,
+    bumpMap: suitTex.bumpMap,
+    bumpScale: 0.032,
+    roughness: 0.62,
     metalness: 0.18,
   });
+  const darkUnderMat = new THREE.MeshStandardMaterial({
+    color: '#131520',
+    roughness: 0.76,
+    metalness: 0.12,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: trimHex,
+    roughness: 0.26,
+    metalness: 0.84,
+    emissive: trimHex,
+    emissiveIntensity: 0.24,
+  });
+  const skinMat = new THREE.MeshStandardMaterial({
+    color: isChallenger && powerScale >= 1.35 ? '#c48f74' : '#e6b797',
+    roughness: 0.54,
+    metalness: 0.03,
+  });
+  const faceMat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    map: faceTex,
+    roughness: 0.52,
+    metalness: 0.03,
+  });
+  const hairMat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    map: hairTex,
+    roughness: 0.44,
+    metalness: 0.16,
+  });
   const soleMat = new THREE.MeshStandardMaterial({
-    color: '#09090d',
-    roughness: 0.88,
+    color: '#09090e',
+    roughness: 0.9,
     metalness: 0.08,
   });
-  const eyeGlowMat = new THREE.MeshBasicMaterial({
-    color: isChallenger ? '#fb7185' : '#38bdf8',
-  });
 
-  // Heroic anatomical athletic proportions per Spirit archetype
-  const buildScale = spiritId === 'benteng' ? 1.18 : spiritId === 'guruh' ? 1.05 : spiritId === 'bayang' ? 0.94 : 1.0;
-  const shoulderSpan = 0.38 * buildScale;
+  const buildScale =
+    spiritId === 'benteng' ? 1.15 : spiritId === 'guruh' ? 1.04 : spiritId === 'bayang' ? 0.94 : 1.0;
+  const shoulderSpan = 0.37 * buildScale;
 
-  // 1. Anatomically Sculpted Lower Body: Hip -> Muscular Quad Thigh -> Patella -> Muscular Calf -> Ankle -> Combat Boot
+  // 1. Sculpted Seamless Legs
   const thighGeo = createSculptedLathe(
     [
-      [0.095, -0.44], // Knee joint
-      [0.118, -0.34],
-      [0.152, -0.18], // Quad sweep
-      [0.148, -0.05], // Upper hip insertion
-      [0.12, 0.02],
+      [0.095, -0.44],
+      [0.12, -0.3],
+      [0.152, -0.15],
+      [0.142, 0.02],
     ],
-    20,
     14,
-    0.92 * buildScale,
+    10,
+    0.94 * buildScale,
     1.04 * buildScale,
   );
   const shinGeo = createSculptedLathe(
     [
-      [0.068, -0.44], // Tapered ankle
-      [0.082, -0.34],
-      [0.118, -0.17], // Muscular gastrocnemius calf bulge
-      [0.105, -0.05],
-      [0.092, 0.02],
+      [0.068, -0.43],
+      [0.088, -0.3],
+      [0.118, -0.15],
+      [0.094, 0.02],
     ],
-    20,
     14,
+    10,
     0.92 * buildScale,
     1.08 * buildScale,
-  );
-  const greaveGeo = createSculptedLathe(
-    [
-      [0.078, -0.36],
-      [0.096, -0.2],
-      [0.105, -0.06],
-    ],
-    14,
-    8,
-    0.85,
-    1.1,
   );
 
   const buildLeg = (side: -1 | 1) => {
     const legPivot = new THREE.Group();
-    legPivot.position.set(side * 0.165 * buildScale, 0.95, 0);
-
-    const hipJoint = new THREE.Mesh(new THREE.SphereGeometry(0.115 * buildScale, 14, 12), darkUnderMat);
+    legPivot.position.set(side * 0.16 * buildScale, 0.94, 0);
     const thigh = new THREE.Mesh(thighGeo, bodyMat);
     thigh.castShadow = true;
 
-    const kneeCap = new THREE.Mesh(new THREE.SphereGeometry(0.088 * buildScale, 14, 10), trimMat);
-    kneeCap.scale.set(0.95, 1.08, 0.82);
-    kneeCap.position.set(0, -0.44, 0.055);
-
     const shinPivot = new THREE.Group();
-    shinPivot.position.set(0, -0.44, 0);
+    shinPivot.position.set(0, -0.43, 0);
     const shin = new THREE.Mesh(shinGeo, darkUnderMat);
     shin.castShadow = true;
-    const greave = new THREE.Mesh(greaveGeo, trimMat);
-    greave.position.set(0, 0, 0.025);
-    const boot = buildAnatomicalBoot(bodyMat, soleMat, trimMat);
-    boot.position.set(0, -0.41, 0);
-    shinPivot.add(shin, greave, boot);
-    legPivot.add(hipJoint, thigh, kneeCap, shinPivot);
+    const boot = buildCombatBoot(bodyMat, soleMat);
+    boot.position.set(0, -0.4, 0);
+    shinPivot.add(shin, boot);
+    legPivot.add(thigh, shinPivot);
     return { legPivot, shinPivot };
   };
-
   const legL = buildLeg(-1);
   const legR = buildLeg(1);
 
-  // 2. Sculpted Pelvis & Contoured Martial Sash
-  const pelvisGeo = createSculptedLathe(
-    [
-      [0.24, -0.14],
-      [0.295, -0.02],
-      [0.27, 0.09],
-    ],
-    22,
-    10,
-    1.05 * buildScale,
-    0.72,
+  // 2. Sculpted Pelvis & Contoured Belt
+  const pelvis = new THREE.Mesh(
+    createSculptedLathe(
+      [
+        [0.23, -0.12],
+        [0.285, 0.0],
+        [0.255, 0.1],
+      ],
+      16,
+      8,
+      1.04 * buildScale,
+      0.74,
+    ),
+    darkUnderMat,
   );
-  const pelvis = new THREE.Mesh(pelvisGeo, darkUnderMat);
   pelvis.position.set(0, 0.94, 0);
 
-  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.285 * buildScale, 0.045, 10, 24), trimMat);
-  belt.rotation.x = Math.PI / 2;
-  belt.scale.set(1.06, 0.74, 1.0);
-  belt.position.set(0, 1.01, 0);
-
-  const buckle = new THREE.Mesh(new THREE.OctahedronGeometry(0.075, 1), trimMat);
-  buckle.scale.set(1.15, 0.85, 0.48);
-  buckle.position.set(0, 1.01, 0.245);
-
-  const buildSash = (side: -1 | 1) => {
-    const sash = new THREE.Mesh(
-      createSculptedLathe(
-        [
-          [0.08, -0.34],
-          [0.105, -0.18],
-          [0.09, 0.0],
-        ],
-        12,
-        8,
-        0.9,
-        0.35,
-      ),
-      bodyMat,
-    );
-    sash.position.set(side * 0.26 * buildScale, 0.94, 0.02);
-    sash.rotation.set(-0.08, 0, -side * 0.16);
-    return sash;
-  };
-
-  // 3. Sculpted Muscular Upper Torso (V-Taper Lats, Pectorals, Abs & Clavicles)
-  const torsoPivot = new THREE.Group();
-  torsoPivot.position.set(0, 1.02, 0);
-
-  const torsoGeo = createSculptedLathe(
-    [
-      [0.24, 0.0], // Waistline
-      [0.255, 0.16], // Lower abs / obliques
-      [0.32, 0.36], // Ribcage flare
-      [0.365, 0.56], // Broad lats & chest
-      [0.33, 0.7], // Upper trapezius slope
-      [0.145, 0.78], // Neck base
-    ],
-    24,
-    18,
-    1.04 * buildScale,
-    0.72,
+  const belt = new THREE.Mesh(
+    new THREE.TorusGeometry(0.27 * buildScale, 0.04, 8, 18),
+    trimMat,
   );
+  belt.rotation.x = Math.PI / 2;
+  belt.scale.set(1.06, 0.76, 1.0);
+  belt.position.set(0, 1.0, 0);
+
+  // 3. Single Continuous Vertex-Sculpted Human Torso (textured lapels, chest & abs — ZERO glued spheres!)
+  const torsoPivot = new THREE.Group();
+  torsoPivot.position.set(0, 1.0, 0);
+
+  const torsoGeo = createSculptedTorsoGeo(1.04 * buildScale, 0.74, 0.78, 0.24, 0.36);
   const torso = new THREE.Mesh(torsoGeo, bodyMat);
   torso.castShadow = true;
 
-  // Contoured Pectoral Plates & Center Sternum Emblem (no boxy slabs!)
-  [-1, 1].forEach((side) => {
-    const pec = new THREE.Mesh(new THREE.SphereGeometry(0.16 * buildScale, 16, 12), trimMat);
-    pec.scale.set(1.02, 0.74, 0.56);
-    pec.position.set(side * 0.135 * buildScale, 0.51, 0.175);
-    pec.rotation.y = side * 0.24;
-    torsoPivot.add(pec);
-  });
-
-  // Sculpted Abdominal Muscle Segments
-  for (let row = 0; row < 3; row++) {
-    [-1, 1].forEach((side) => {
-      const ab = new THREE.Mesh(new THREE.SphereGeometry(0.068 * buildScale, 10, 8), darkUnderMat);
-      ab.scale.set(1.0, 0.76, 0.5);
-      ab.position.set(side * 0.078 * buildScale, 0.34 - row * 0.105, 0.185);
-      torsoPivot.add(ab);
-    });
-  }
-
-  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.205 * buildScale, 0.042, 10, 24), trimMat);
-  collar.rotation.x = Math.PI / 2 + 0.12;
-  collar.scale.set(1.08, 0.85, 1);
-  collar.position.set(0, 0.73, 0.01);
-
-  // Flowing Two-Segment Tapered Martial Coat-Tail / Cape
+  // Flowing Tapered Martial Coat-Tail / Cape
   const capeGeo = createSculptedLathe(
     [
-      [0.38, -0.26],
-      [0.32, 0.0],
-      [0.24, 0.24],
+      [0.37, -0.28],
+      [0.3, 0.0],
+      [0.22, 0.22],
     ],
-    14,
-    10,
+    12,
+    8,
     1.05,
-    0.18,
+    0.16,
   );
   const cape = new THREE.Mesh(capeGeo, trimMat);
-  cape.position.set(0, 0.5, -0.24);
+  cape.position.set(0, 0.48, -0.22);
   cape.rotation.x = 0.14;
 
   const capeLowerPivot = new THREE.Group();
   capeLowerPivot.position.set(0, -0.24, 0);
   const capeLower = new THREE.Mesh(capeGeo, bodyMat);
-  capeLower.scale.set(1.14, 1.08, 0.9);
-  capeLower.position.set(0, -0.22, -0.02);
+  capeLower.scale.set(1.12, 1.04, 0.9);
+  capeLower.position.set(0, -0.2, -0.02);
   capeLowerPivot.add(capeLower);
   cape.add(capeLowerPivot);
 
-  // Flowing Silk Neck Scarf Tails
+  // Flowing Neck Scarf Tails
   const scarfPivot = new THREE.Group();
-  scarfPivot.position.set(0, 0.73, -0.18);
-  const ribbonGeo = createSculptedLathe(
-    [
-      [0.02, -0.48],
-      [0.075, -0.26],
-      [0.06, 0.0],
-    ],
-    10,
-    8,
-    1.0,
-    0.25,
-  );
+  scarfPivot.position.set(0, 0.72, -0.17);
+  const ribbonGeo = createExtrudedBladeGeo(0.54, 0.14, 0.06, 0.018);
   const scarfTailA = new THREE.Mesh(ribbonGeo, trimMat);
-  scarfTailA.position.set(-0.08, -0.02, -0.04);
+  scarfTailA.position.set(-0.08, -0.22, -0.04);
   scarfTailA.rotation.set(0.32, 0, -0.18);
   const scarfTailB = new THREE.Mesh(ribbonGeo, bodyMat);
-  scarfTailB.position.set(0.08, -0.02, -0.07);
-  scarfTailB.rotation.set(0.42, 0, 0.18);
+  scarfTailB.position.set(0.08, -0.22, -0.06);
+  scarfTailB.rotation.set(0.4, 0, 0.18);
   scarfPivot.add(scarfTailA, scarfTailB);
 
-  // 4. Anatomically Sculpted Arms: Deltoid Cap -> Bicep/Tricep Belly -> Elbow -> Tapered Forearm -> Articulated Hand
+  // 4. Sculpted Seamless Arms
   const upperArmGeo = createSculptedLathe(
     [
-      [0.068, -0.32], // Elbow
-      [0.088, -0.19], // Bicep peak
-      [0.095, -0.08],
-      [0.082, 0.02],
+      [0.072, -0.32],
+      [0.095, -0.16],
+      [0.098, 0.02],
     ],
-    18,
-    12,
+    14,
+    8,
     0.94 * buildScale,
     1.02 * buildScale,
   );
   const forearmGeo = createSculptedLathe(
     [
-      [0.056, -0.3], // Slender wrist
-      [0.074, -0.18],
-      [0.086, -0.07], // Muscular forearm
-      [0.07, 0.02],
+      [0.056, -0.29],
+      [0.08, -0.14],
+      [0.076, 0.02],
     ],
-    18,
-    12,
+    14,
+    8,
     0.92 * buildScale,
     1.02 * buildScale,
   );
-
-  // Contoured curved pauldron shoulder armor (zero boxy cubes!)
-  const pauldronGeo = new THREE.SphereGeometry(0.165 * buildScale, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.58);
-  pauldronGeo.scale(1.12, 0.85, 1.05);
+  const pauldronGeo = createArmorShieldGeo(0.26 * buildScale, 0.24 * buildScale, 0.06);
 
   const buildArm = (side: -1 | 1) => {
     const armPivot = new THREE.Group();
     armPivot.position.set(side * shoulderSpan, 0.64, 0);
 
-    const deltoid = new THREE.Mesh(new THREE.SphereGeometry(0.118 * buildScale, 16, 12), bodyMat);
-    const pauldron = new THREE.Mesh(pauldronGeo, trimMat);
-    pauldron.position.set(side * 0.03, 0.035, 0);
-    pauldron.rotation.z = -side * 0.48;
-
     const upperArm = new THREE.Mesh(upperArmGeo, bodyMat);
     upperArm.castShadow = true;
 
+    const pauldron = new THREE.Mesh(pauldronGeo, trimMat);
+    pauldron.position.set(side * 0.06, 0.03, 0);
+    pauldron.rotation.set(0, side * Math.PI * 0.45, -side * 0.45);
+
     const forearmPivot = new THREE.Group();
-    forearmPivot.position.set(0, -0.32, 0);
-    const elbowJoint = new THREE.Mesh(new THREE.SphereGeometry(0.072 * buildScale, 12, 10), darkUnderMat);
+    forearmPivot.position.set(0, -0.3, 0);
     const forearm = new THREE.Mesh(forearmGeo, skinMat);
     forearm.castShadow = true;
 
-    // Contoured Forearm Bracer Wrap
-    const bracer = new THREE.Mesh(
-      createSculptedLathe(
-        [
-          [0.064, -0.28],
-          [0.078, -0.18],
-          [0.086, -0.09],
-        ],
-        16,
-        8,
-        0.96 * buildScale,
-        1.04 * buildScale,
-      ),
-      trimMat,
-    );
+    const hand = buildCombatFist(skinMat, trimMat, buildScale);
+    hand.position.set(0, -0.28, 0);
 
-    const hand = buildAnatomicalHand(skinMat, darkUnderMat, side, buildScale);
-    hand.position.set(0, -0.31, 0);
-
-    forearmPivot.add(elbowJoint, forearm, bracer, hand);
-    armPivot.add(deltoid, pauldron, upperArm, forearmPivot);
-    return { armPivot, forearmPivot, hand };
+    forearmPivot.add(forearm, hand);
+    armPivot.add(pauldron, upperArm, forearmPivot);
+    return { armPivot, forearmPivot };
   };
-
   const armL = buildArm(-1);
   const armR = buildArm(1);
 
-  // Archetype left-arm weapon / shield
+  // Archetype left-arm weapon / beveled shield
   if (spiritId === 'benteng') {
-    const buckler = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.3, 0.09, 6), trimMat);
-    buckler.rotation.z = Math.PI / 2;
-    buckler.position.set(-0.12, -0.2, 0.08);
+    const buckler = new THREE.Mesh(_shieldPlateGeo, trimMat);
+    buckler.scale.setScalar(0.55);
+    buckler.rotation.y = -Math.PI / 2;
+    buckler.position.set(-0.11, -0.18, 0.06);
     armL.forearmPivot.add(buckler);
   } else if (spiritId === 'bayang') {
-    const kerisBlade = new THREE.Mesh(
-      createSculptedLathe(
-        [
-          [0.002, 0],
-          [0.028, 0.16],
-          [0.018, 0.36],
-          [0.042, 0.48],
-        ],
-        10,
-        10,
-        0.45,
-        1.1,
-      ),
-      trimMat,
-    );
-    kerisBlade.rotation.x = -Math.PI / 2;
-    kerisBlade.position.set(0, -0.34, 0.56);
-    armL.forearmPivot.add(kerisBlade);
+    const blade = new THREE.Mesh(_kerisBladeGeo, trimMat);
+    blade.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
+    blade.position.set(0, -0.32, 0.42);
+    armL.forearmPivot.add(blade);
   } else if (spiritId === 'panah') {
-    const bowArc = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.032, 8, 22, Math.PI), trimMat);
+    const bowArc = new THREE.Mesh(_bowArcGeo, trimMat);
+    bowArc.scale.setScalar(0.84);
     bowArc.rotation.y = Math.PI / 2;
-    bowArc.position.set(0, -0.26, 0.24);
+    bowArc.position.set(0, -0.24, 0.22);
     armL.forearmPivot.add(bowArc);
   }
 
-  // Right hand weapon / energy aura tip
+  // Right hand beveled weapon / aura blade
   const weaponGlow = new THREE.Mesh(
-    spiritId === 'bayang'
-      ? createSculptedLathe(
-          [
-            [0.002, 0],
-            [0.036, 0.2],
-            [0.022, 0.46],
-            [0.052, 0.62],
-          ],
-          10,
-          12,
-          0.45,
-          1.15,
-        )
-      : spiritId === 'bara'
-        ? new THREE.OctahedronGeometry(0.16, 1)
-        : new THREE.ConeGeometry(0.085, 0.48, 8),
+    _kerisBladeGeo,
     new THREE.MeshStandardMaterial({
       color: trimHex,
       emissive: trimHex,
-      emissiveIntensity: 1.3,
-      roughness: 0.18,
+      emissiveIntensity: 1.25,
+      roughness: 0.2,
+      metalness: 0.7,
     }),
   );
-  weaponGlow.rotation.x = spiritId === 'bayang' ? -Math.PI / 2 : Math.PI / 2;
-  weaponGlow.position.set(0, -0.34, spiritId === 'bayang' ? 0.66 : 0.36);
+  weaponGlow.scale.set(spiritId === 'bayang' ? 1.05 : 0.72, spiritId === 'bayang' ? 1.1 : 0.65, 1.0);
+  weaponGlow.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
+  weaponGlow.position.set(0, -0.32, spiritId === 'bayang' ? 0.48 : 0.32);
   armR.forearmPivot.add(weaponGlow);
 
-  // 5. Sculpted Human Head & Face
-  const { headPivot, headMesh } = buildSculptedHumanHead({
-    skinMat,
-    hairMat,
-    trimMat,
-    eyeGlowMat,
-    spiritId,
-    isChallenger,
-  });
+  // 5. Continuous Vertex-Sculpted Human Head with Painted Anime Face Texture!
+  const headPivot = new THREE.Group();
   headPivot.position.set(0, 0.77, 0);
 
-  if (spiritId === 'bara') {
-    const flameHalo = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.034, 8, 24), eyeGlowMat);
-    flameHalo.position.set(0, 0.56, -0.3);
-    torsoPivot.add(flameHalo);
+  const neck = new THREE.Mesh(
+    createSculptedLathe(
+      [
+        [0.125, -0.02],
+        [0.102, 0.08],
+        [0.108, 0.16],
+      ],
+      12,
+      6,
+      0.95,
+      1.05,
+    ),
+    skinMat,
+  );
+  const headMesh = new THREE.Mesh(_fighterHeadGeo, faceMat);
+  headMesh.position.set(0, 0.28, 0.01);
+  headMesh.castShadow = true;
+
+  const hairCap = new THREE.Mesh(createFlowingHairGeo(0.225, spiritId), hairMat);
+  hairCap.position.set(0, 0.305, -0.015);
+  hairCap.rotation.x = -0.14;
+
+  headPivot.add(neck, headMesh, hairCap);
+
+  // Compact challenger / Benteng curved brow horns
+  if (spiritId === 'benteng' || isChallenger) {
+    const hornGeo = createExtrudedBladeGeo(0.26, 0.06, 0.06, 0.02);
+    [-1, 1].forEach((side) => {
+      const horn = new THREE.Mesh(hornGeo, trimMat);
+      horn.position.set(side * 0.145, 0.45, 0.1);
+      horn.rotation.set(0.32, side * 0.2, -side * 0.55);
+      headPivot.add(horn);
+    });
   }
 
   let bossHalo: THREE.Mesh | undefined;
   if (isChallenger && powerScale > 1.05) {
     bossHalo = new THREE.Mesh(
-      new THREE.TorusGeometry(0.66, 0.038, 8, 28),
+      new THREE.TorusGeometry(0.62, 0.032, 6, 22),
       new THREE.MeshBasicMaterial({
         color: powerScale >= 1.4 ? '#fde047' : '#ef4444',
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.72,
       }),
     );
     bossHalo.position.set(0, 0.68, -0.44);
@@ -785,7 +657,7 @@ export function buildArticulatedFighterRig(
   }
 
   const spiritHalo = new THREE.Mesh(
-    new THREE.TorusGeometry(0.52, 0.026, 8, 24),
+    new THREE.TorusGeometry(0.5, 0.024, 6, 20),
     new THREE.MeshBasicMaterial({
       color: trimHex,
       transparent: true,
@@ -797,7 +669,7 @@ export function buildArticulatedFighterRig(
   torsoPivot.add(spiritHalo);
 
   const slashArc = new THREE.Mesh(
-    new THREE.RingGeometry(1.1, 1.82, 28, 1, -0.45, Math.PI * 1.2),
+    new THREE.RingGeometry(1.1, 1.82, 22, 1, -0.45, Math.PI * 1.2),
     new THREE.MeshBasicMaterial({
       color: trimHex,
       side: THREE.DoubleSide,
@@ -808,18 +680,8 @@ export function buildArticulatedFighterRig(
   );
   slashArc.position.set(0, 1.38, 0.25);
 
-  torsoPivot.add(torso, collar, cape, scarfPivot, armL.armPivot, armR.armPivot, headPivot);
-  bodyPivot.add(
-    legL.legPivot,
-    legR.legPivot,
-    pelvis,
-    belt,
-    buckle,
-    buildSash(-1),
-    buildSash(1),
-    torsoPivot,
-    slashArc,
-  );
+  torsoPivot.add(torso, cape, scarfPivot, armL.armPivot, armR.armPivot, headPivot);
+  bodyPivot.add(legL.legPivot, legR.legPivot, pelvis, belt, torsoPivot, slashArc);
 
   return {
     group,
@@ -846,6 +708,10 @@ export function buildArticulatedFighterRig(
   };
 }
 
+/**
+ * Builds a textured, vertex-sculpted Guardian Spirit ("Roh Penjaga") whose visible
+ * 3D armor pieces evolve at EVERY single upgrade level (Lv.1 -> Lv.10 Triple SSS!).
+ */
 export function buildArticulatedStandRig(
   spiritId: SpiritId,
   standPrimary: string,
@@ -857,509 +723,350 @@ export function buildArticulatedStandRig(
   const bodyPivot = new THREE.Group();
   group.add(bodyPivot);
 
-  const armorMat = new THREE.MeshPhysicalMaterial({
-    color: standPrimary,
-    roughness: 0.22,
-    metalness: 0.84,
-    clearcoat: 0.72,
-    clearcoatRoughness: 0.16,
-    emissive: standEmissive,
-    emissiveIntensity: 0.52 + (lvl - 1) * 0.05,
-    transparent: true,
-    opacity: 0.95,
-  });
+  const standTex = getStandArmorTextures(standPrimary, standEmissive, lvl);
 
-  const glowMat = new THREE.MeshPhysicalMaterial({
-    color: lvl >= 10 ? '#fde047' : standEmissive,
-    roughness: 0.14,
-    metalness: 0.55,
-    clearcoat: 0.85,
-    emissive: standEmissive,
-    emissiveIntensity: 1.45 + (lvl - 1) * 0.08,
+  // Rich brushed-metal + glowing rune-vein PBR materials (GPU-friendly MeshStandardMaterial)
+  const armorMat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    map: standTex.map,
+    bumpMap: standTex.bumpMap,
+    bumpScale: 0.04,
+    emissive: new THREE.Color(standEmissive),
+    emissiveMap: standTex.emissiveMap,
+    emissiveIntensity: 0.9 + lvl * 0.09,
+    roughness: 0.28,
+    metalness: 0.78,
     transparent: true,
     opacity: 0.96,
   });
 
-  const faceAccentHex = lvl >= 7 ? '#fde047' : standEmissive;
-  const faceGlowMat = new THREE.MeshBasicMaterial({ color: faceAccentHex });
-
-  const goldTrimMat = new THREE.MeshPhysicalMaterial({
-    color: lvl >= 7 ? '#fde047' : standEmissive,
-    roughness: 0.16,
-    metalness: 0.92,
-    clearcoat: 0.8,
-    emissive: lvl >= 7 ? '#eab308' : standEmissive,
-    emissiveIntensity: lvl >= 7 ? 0.55 : 0.35,
-  });
-
-  const heavyArmorMat = new THREE.MeshPhysicalMaterial({
-    color: standPrimary,
-    roughness: 0.25,
+  const heavyArmorMat = new THREE.MeshStandardMaterial({
+    color: lvl >= 7 ? '#d9b54e' : standPrimary,
+    roughness: 0.24,
     metalness: 0.88,
-    clearcoat: 0.5,
-    emissive: standEmissive,
-    emissiveIntensity: 0.24 + (lvl - 1) * 0.04,
+    emissive: lvl >= 7 ? '#ca8a04' : standEmissive,
+    emissiveIntensity: lvl >= 7 ? 0.42 : 0.24,
   });
 
-  // Heroic JoJo-Proportioned Sculpted Stand Anatomy (Zero boxy cubes!)
+  const glowMat = new THREE.MeshStandardMaterial({
+    color: lvl >= 10 ? '#fde047' : standEmissive,
+    roughness: 0.18,
+    metalness: 0.58,
+    emissive: lvl >= 10 ? '#facc15' : standEmissive,
+    emissiveIntensity: 1.2 + (lvl - 1) * 0.08,
+    transparent: true,
+    opacity: 0.95,
+  });
+
+  const goldTrimMat = new THREE.MeshStandardMaterial({
+    color: lvl >= 7 ? '#fde047' : standEmissive,
+    roughness: 0.18,
+    metalness: 0.92,
+    emissive: lvl >= 7 ? '#eab308' : standEmissive,
+    emissiveIntensity: lvl >= 7 ? 0.58 : 0.34,
+  });
+
   const torsoPivot = new THREE.Group();
-  torsoPivot.position.set(0, 1.9, 0);
+  torsoPivot.position.set(0, 1.88, 0);
   bodyPivot.add(torsoPivot);
 
-  const torsoScaleX = spiritId === 'benteng' ? 1.2 : spiritId === 'bayang' ? 0.92 : 1.04;
-  const chestGeo = createSculptedLathe(
-    [
-      [0.34, -0.05], // Narrow chiseled waist
-      [0.4, 0.22], // Sculpted oblique core
-      [0.58, 0.6], // Ribcage sweep
-      [0.72, 1.02], // Heroic broad V-taper chest
-      [0.64, 1.3], // Trapezius collar
-      [0.24, 1.44], // Neck base
-    ],
-    24,
-    18,
-    torsoScaleX,
-    0.7,
-  );
+  const torsoScaleX = spiritId === 'benteng' ? 1.18 : spiritId === 'bayang' ? 0.92 : 1.04;
+
+  // Continuous vertex-sculpted Spirit torso with rune-engraved armor texture (ZERO glued spheres!)
+  const chestGeo = createSculptedTorsoGeo(torsoScaleX, 0.72, 1.44, 0.34, 0.68);
   const chest = new THREE.Mesh(chestGeo, armorMat);
   torsoPivot.add(chest);
 
-  // Sculpted Heroic Pectoral Plates & Chiseled 6-Pack Abs
-  [-1, 1].forEach((side) => {
-    const pec = new THREE.Mesh(new THREE.SphereGeometry(0.28 * torsoScaleX, 16, 12), heavyArmorMat);
-    pec.scale.set(1.08, 0.72, 0.54);
-    pec.position.set(side * 0.25 * torsoScaleX, 0.98, 0.36);
-    pec.rotation.y = side * 0.24;
-    torsoPivot.add(pec);
-  });
-  for (let r = 0; r < 3; r++) {
-    [-1, 1].forEach((side) => {
-      const ab = new THREE.Mesh(new THREE.SphereGeometry(0.115 * torsoScaleX, 10, 8), glowMat);
-      ab.scale.set(1.02, 0.75, 0.45);
-      ab.position.set(side * 0.13 * torsoScaleX, 0.62 - r * 0.2, 0.34);
-      torsoPivot.add(ab);
-    });
-  }
-
-  // Tapered Ethereal Spectral Tail Wisps descending below Stand waist
+  // Flowing ethereal tail wisps below waist
   const wispPivot = new THREE.Group();
-  wispPivot.position.set(0, -0.04, 0);
-  for (let i = 0; i < 3; i++) {
-    const wispGeo = createSculptedLathe(
+  wispPivot.position.set(0, -0.02, 0);
+  const wispMain = new THREE.Mesh(
+    createSculptedLathe(
       [
-        [0.015, -1.05 + i * 0.18],
-        [0.18 - i * 0.03, -0.45],
-        [0.28 - i * 0.05, 0.0],
+        [0.015, -1.05],
+        [0.2, -0.45],
+        [0.32, 0.0],
       ],
-      14,
-      10,
-      0.95,
-      0.65,
-    );
-    const wisp = new THREE.Mesh(wispGeo, i === 0 ? armorMat : glowMat);
-    wisp.position.set((i - 1) * 0.22, 0, -0.07 * i);
-    wispPivot.add(wisp);
-  }
+      12,
+      8,
+      1.0,
+      0.62,
+    ),
+    armorMat,
+  );
+  wispPivot.add(wispMain);
   torsoPivot.add(wispPivot);
 
-  // Sculpted Curved JoJo Pauldrons
-  const shGeo =
-    spiritId === 'benteng'
-      ? createSculptedLathe(
-          [
-            [0.26, -0.22],
-            [0.34, 0.05],
-            [0.24, 0.28],
-          ],
-          16,
-          10,
-          1.15,
-          1.1,
-        )
-      : new THREE.SphereGeometry(0.38, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.62);
-  const shoulderL = new THREE.Mesh(shGeo, glowMat);
-  shoulderL.position.set(-0.84 * torsoScaleX, 1.24, 0);
-  shoulderL.rotation.z = spiritId === 'benteng' ? 0.28 : 0.56;
-  const shoulderR = new THREE.Mesh(shGeo, glowMat);
-  shoulderR.position.set(0.84 * torsoScaleX, 1.24, 0);
-  shoulderR.rotation.z = spiritId === 'benteng' ? -0.28 : -0.56;
+  // Sculpted armored shoulders (base silhouette present at all levels, reinforced at Lv.3+)
+  const shoulderGeo = createArmorShieldGeo(0.56 * torsoScaleX, 0.62, 0.12);
+  const shoulderL = new THREE.Mesh(shoulderGeo, lvl >= 3 ? heavyArmorMat : armorMat);
+  shoulderL.position.set(-0.8 * torsoScaleX, 1.18, 0);
+  shoulderL.rotation.set(0, -Math.PI * 0.42, 0.45);
+  const shoulderR = new THREE.Mesh(shoulderGeo, lvl >= 3 ? heavyArmorMat : armorMat);
+  shoulderR.position.set(0.8 * torsoScaleX, 1.18, 0);
+  shoulderR.rotation.set(0, Math.PI * 0.42, -0.45);
   torsoPivot.add(shoulderL, shoulderR);
 
-  // Sculpted Humanoid Spirit Head (Jawline + Cranium + Nose-Guard + Glowing Visor Eyes + Crest)
+  // Continuous sculpted Spirit head with glowing etched visor eyes
   const headPivot = new THREE.Group();
-  headPivot.position.set(0, 1.46, 0);
+  headPivot.position.set(0, 1.44, 0);
   torsoPivot.add(headPivot);
 
   const standNeck = new THREE.Mesh(
     createSculptedLathe(
       [
         [0.2, 0],
-        [0.165, 0.14],
-        [0.175, 0.26],
+        [0.165, 0.16],
+        [0.175, 0.28],
       ],
-      16,
-      8,
+      12,
+      6,
     ),
     armorMat,
   );
-  headPivot.add(standNeck);
-
-  const headCranium = new THREE.SphereGeometry(0.35, 22, 18);
-  headCranium.scale(0.88, 1.06, 1.0);
-  const head = new THREE.Mesh(headCranium, armorMat);
+  const head = new THREE.Mesh(_standHeadGeo, armorMat);
   head.position.set(0, 0.44, 0.01);
-  headPivot.add(head);
 
-  // Chiseled Spirit Jawline & Helmet Nose-Guard
-  const standJaw = new THREE.Mesh(
-    createSculptedLathe(
-      [
-        [0.09, -0.12],
-        [0.22, -0.02],
-        [0.295, 0.12],
-        [0.31, 0.22],
-      ],
-      18,
-      10,
-      0.85,
-      1.02,
-    ),
-    heavyArmorMat,
-  );
-  standJaw.position.set(0, 0.28, 0.045);
-  headPivot.add(standJaw);
-
-  const noseGuard = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.22, 6), goldTrimMat);
-  noseGuard.position.set(0, 0.44, 0.34);
-  noseGuard.rotation.x = 0.22;
-  headPivot.add(noseGuard);
-
-  // Fierce Glowing Spirit Eyes + Cheek Guard Fins
-  [-1, 1].forEach((side) => {
-    const eye = new THREE.Mesh(new THREE.CapsuleGeometry(0.022, 0.1, 4, 8), faceGlowMat);
-    eye.rotation.z = Math.PI / 2 - side * 0.24;
-    eye.position.set(side * 0.12, 0.44, 0.325);
-    headPivot.add(eye);
-  });
-
-  if (lvl >= 3) {
-    const hornGeo = createSculptedLathe(
-      [
-        [0.075, 0],
-        [0.048, 0.24],
-        [0.018, 0.48],
-        [0.004, 0.62 + (lvl >= 9 ? 0.18 : 0)],
-      ],
-      12,
-      10,
-    );
-    const hornL = new THREE.Mesh(hornGeo, glowMat);
-    hornL.position.set(-0.26, 0.62, 0.08);
-    hornL.rotation.set(0.28, 0, 0.56);
-    const hornR = new THREE.Mesh(hornGeo, glowMat);
-    hornR.position.set(0.26, 0.62, 0.08);
-    hornR.rotation.set(0.28, 0, -0.56);
-    headPivot.add(hornL, hornR);
-  }
-  if (lvl >= 4) {
-    const thirdEye = new THREE.Mesh(new THREE.OctahedronGeometry(0.085, 1), faceGlowMat);
-    thirdEye.scale.set(0.85, 1.3, 0.6);
-    thirdEye.position.set(0, 0.6, 0.335);
-    headPivot.add(thirdEye);
-  }
-  if (lvl >= 5) {
-    const chinGuard = new THREE.Mesh(new THREE.SphereGeometry(0.18, 14, 10), goldTrimMat);
-    chinGuard.scale.set(1.2, 0.62, 0.85);
-    chinGuard.position.set(0, 0.22, 0.26);
-    headPivot.add(chinGuard);
-  }
-  if (lvl >= 6) {
-    const finGeo = createSculptedLathe(
-      [
-        [0.06, 0],
-        [0.04, 0.22],
-        [0.005, 0.44],
-      ],
-      10,
-      8,
-    );
-    const finL = new THREE.Mesh(finGeo, faceGlowMat);
-    finL.position.set(-0.32, 0.34, 0.1);
-    finL.rotation.z = 1.05;
-    const finR = new THREE.Mesh(finGeo, faceGlowMat);
-    finR.position.set(0.32, 0.34, 0.1);
-    finR.rotation.z = -1.05;
-    headPivot.add(finL, finR);
-  }
-  if (lvl >= 7) {
-    const crownSpike = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.66, 8), faceGlowMat);
-    crownSpike.position.set(0, 1.02, 0.08);
-    const sideSpGeo = new THREE.ConeGeometry(0.065, 0.44, 6);
-    const cL = new THREE.Mesh(sideSpGeo, faceGlowMat);
-    cL.position.set(-0.2, 0.88, 0.08);
-    cL.rotation.z = 0.28;
-    const cR = new THREE.Mesh(sideSpGeo, faceGlowMat);
-    cR.position.set(0.2, 0.88, 0.08);
-    cR.rotation.z = -0.28;
-    headPivot.add(crownSpike, cL, cR);
-  }
-  if (lvl >= 8) {
-    const halo = new THREE.Mesh(new THREE.TorusGeometry(0.88, 0.048, 8, 30), faceGlowMat);
-    halo.position.set(0, 0.46, -0.34);
-    headPivot.add(halo);
-  }
-  if (lvl >= 9) {
-    const outerHalo = new THREE.Mesh(new THREE.TorusGeometry(1.14, 0.036, 8, 34), glowMat);
-    outerHalo.position.set(0, 0.46, -0.44);
-    headPivot.add(outerHalo);
-  }
-  if (lvl >= 10) {
-    const starGem = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.18, 1),
-      new THREE.MeshBasicMaterial({ color: '#fde047' }),
-    );
-    starGem.position.set(0, 1.48, 0);
-    headPivot.add(starGem);
-  }
-
-  const crest = new THREE.Mesh(
-    spiritId === 'bara'
-      ? new THREE.TorusGeometry(0.7, 0.07, 10, 28)
-      : spiritId === 'bayang'
-        ? new THREE.ConeGeometry(0.22, 0.92, 8)
-        : spiritId === 'panah'
-          ? new THREE.TorusGeometry(0.58, 0.055, 8, 22, Math.PI)
-          : new THREE.ConeGeometry(0.26, 0.84, 8),
+  const visorBand = new THREE.Mesh(
+    new THREE.TorusGeometry(0.24, 0.036, 6, 18, Math.PI * 0.8),
     glowMat,
   );
-  crest.position.set(0, spiritId === 'bara' ? 0.45 : 0.88, spiritId === 'bara' ? -0.22 : 0);
-  headPivot.add(crest);
+  visorBand.rotation.set(Math.PI / 2, 0, Math.PI * 0.1);
+  visorBand.position.set(0, 0.46, 0.08);
 
+  const crest = new THREE.Mesh(
+    createExtrudedBladeGeo(spiritId === 'bayang' ? 0.88 : 0.72, 0.18, 0.08, 0.035),
+    glowMat,
+  );
+  crest.position.set(0, 0.92, -0.02);
+  headPivot.add(standNeck, head, visorBand, crest);
+
+  // === PROGRESSIVE SPIRIT ARMOR — NEW 3D ARMOR PIECE AT EVERY UPGRADE (Lv.2 -> Lv.10) ===
+
+  // Lv.2: Pelindung Dada (Contoured Chest Cuirass & Glowing Core Gem)
   let coreGem: THREE.Mesh | undefined;
   if (lvl >= 2) {
-    coreGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.19, 1), faceGlowMat);
-    coreGem.scale.set(1.05, 1.25, 0.55);
-    coreGem.position.set(0, 0.96, 0.52);
+    const cuirass = new THREE.Mesh(_chestCrestGeo, heavyArmorMat);
+    cuirass.scale.set(torsoScaleX * 1.45, 1.25, 1.35);
+    cuirass.position.set(0, 0.94, 0.36);
+    torsoPivot.add(cuirass);
+
+    coreGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), glowMat);
+    coreGem.scale.set(0.9, 1.28, 0.55);
+    coreGem.position.set(0, 0.96, 0.48);
     torsoPivot.add(coreGem);
   }
 
+  // Lv.3: Perisai Bahu (Twin Layered Curved Pauldron Plates + Curved Horn Crest)
   if (lvl >= 3) {
-    const guardGeo = new THREE.SphereGeometry(0.32, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55);
-    guardGeo.scale(1.1, 0.65, 1.25);
-    const gL = new THREE.Mesh(guardGeo, lvl >= 7 ? goldTrimMat : heavyArmorMat);
-    gL.position.set(-0.92 * torsoScaleX, 1.28, 0);
-    gL.rotation.z = 0.52;
-    const gR = new THREE.Mesh(guardGeo, lvl >= 7 ? goldTrimMat : heavyArmorMat);
-    gR.position.set(0.92 * torsoScaleX, 1.28, 0);
-    gR.rotation.z = -0.52;
-    torsoPivot.add(gL, gR);
+    const hornGeo = createExtrudedBladeGeo(0.62 + (lvl >= 9 ? 0.18 : 0), 0.13, 0.18, 0.035);
+    [-1, 1].forEach((side) => {
+      const horn = new THREE.Mesh(hornGeo, goldTrimMat);
+      horn.position.set(side * 0.32, 0.86, 0.06);
+      horn.rotation.set(0.24, side * 0.25, -side * 0.62);
+      headPivot.add(horn);
+
+      const outerGuard = new THREE.Mesh(_shieldPlateGeo, goldTrimMat);
+      outerGuard.scale.set(0.54, 0.58, 0.8);
+      outerGuard.position.set(side * 0.96 * torsoScaleX, 1.3, 0.04);
+      outerGuard.rotation.set(0, side * Math.PI * 0.4, -side * 0.64);
+      torsoPivot.add(outerGuard);
+    });
   }
 
+  // Lv.4: Kolar & Sabuk Besi (Sculpted Gorget Collar & Armored Waist Sash Belt)
   if (lvl >= 4) {
-    const gorget = new THREE.Mesh(
-      new THREE.TorusGeometry(0.48, 0.085, 8, 20),
-      lvl >= 7 ? goldTrimMat : heavyArmorMat,
-    );
+    const gorget = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.075, 6, 18), goldTrimMat);
     gorget.rotation.x = Math.PI / 2;
-    gorget.position.set(0, 1.38, 0.04);
-    torsoPivot.add(gorget);
-
-    const waistBelt = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.08, 10, 22), goldTrimMat);
+    gorget.position.set(0, 1.36, 0.04);
+    const waistBelt = new THREE.Mesh(new THREE.TorusGeometry(0.39, 0.08, 6, 18), goldTrimMat);
     waistBelt.rotation.x = Math.PI / 2;
-    waistBelt.scale.set(1.05, 0.78, 1);
+    waistBelt.scale.set(1.06, 0.78, 1);
     waistBelt.position.set(0, -0.02, 0);
-    torsoPivot.add(waistBelt);
+    torsoPivot.add(gorget, waistBelt);
   }
 
+  // Lv.5: Visor Dagu & Pelindung Muka (Chiseled Battle Chin Guard)
+  if (lvl >= 5) {
+    const jawGuard = new THREE.Mesh(_chestCrestGeo, goldTrimMat);
+    jawGuard.scale.set(0.75, 0.52, 1.1);
+    jawGuard.position.set(0, 0.26, 0.29);
+    headPivot.add(jawGuard);
+  }
+
+  // Lv.6: Sirip Tempur (Swept Cheek Fins & Back Stabilizer Blades)
   if (lvl >= 6) {
-    const finBackGeo = createSculptedLathe(
-      [
-        [0.02, -0.1],
-        [0.14, 0.35],
-        [0.06, 0.88],
-      ],
-      10,
-      8,
-      0.55,
-      1.15,
-    );
-    const fbL = new THREE.Mesh(finBackGeo, heavyArmorMat);
-    fbL.position.set(-0.32, 0.52, -0.48);
-    fbL.rotation.set(-0.32, -0.2, 0.16);
-    const fbR = new THREE.Mesh(finBackGeo, heavyArmorMat);
-    fbR.position.set(0.32, 0.52, -0.48);
-    fbR.rotation.set(-0.32, 0.2, -0.16);
-    torsoPivot.add(fbL, fbR);
+    const finGeo = createExtrudedBladeGeo(0.72, 0.16, 0.14, 0.03);
+    [-1, 1].forEach((side) => {
+      const bf = new THREE.Mesh(finGeo, heavyArmorMat);
+      bf.position.set(side * 0.36, 0.64, -0.42);
+      bf.rotation.set(-0.28, side * 0.3, -side * 0.45);
+      torsoPivot.add(bf);
+    });
   }
 
+  // Lv.7: Sayap Roh Emas (Beveled Swept Extruded Energy Wings + Golden Helmet Crown)
   let wingPivotL: THREE.Group | undefined;
   let wingPivotR: THREE.Group | undefined;
   if (lvl >= 7 || spiritId === 'panah' || spiritId === 'bara') {
     const bladeCount = lvl >= 9 ? 3 : lvl >= 7 ? 2 : 1;
     wingPivotL = new THREE.Group();
-    wingPivotL.position.set(-0.5, 1.02, -0.48);
+    wingPivotL.position.set(-0.46, 1.02, -0.44);
     wingPivotR = new THREE.Group();
-    wingPivotR.position.set(0.5, 1.02, -0.48);
+    wingPivotR.position.set(0.46, 1.02, -0.44);
 
     for (let i = 0; i < bladeCount; i++) {
-      const len = (lvl >= 7 ? 1.58 : 1.1) - i * 0.2;
-      const bladeGeo = createSculptedLathe(
-        [
-          [0.01, 0],
-          [0.11, len * 0.35],
-          [0.08, len * 0.78],
-          [0.005, len],
-        ],
-        8,
-        8,
-        0.35,
-        1.0,
-      );
-      const bL = new THREE.Mesh(bladeGeo, i === 0 && lvl >= 7 ? goldTrimMat : glowMat);
-      bL.position.set(-0.1, 0.2 - i * 0.25, -0.1 * i);
-      bL.rotation.z = 1.08 + i * 0.28;
+      const geo = i === 0 ? _wingBladeLargeGeo : _wingBladeMedGeo;
+      const mat = i === 0 && lvl >= 7 ? goldTrimMat : glowMat;
+
+      const bL = new THREE.Mesh(geo, mat);
+      bL.position.set(-0.48 - i * 0.16, 0.36 - i * 0.32, -0.08 * i);
+      bL.rotation.z = 1.06 + i * 0.32;
       wingPivotL.add(bL);
 
-      const bR = new THREE.Mesh(bladeGeo, i === 0 && lvl >= 7 ? goldTrimMat : glowMat);
-      bR.position.set(0.1, 0.2 - i * 0.25, -0.1 * i);
-      bR.rotation.z = -(1.08 + i * 0.28);
+      const bR = new THREE.Mesh(geo, mat);
+      bR.position.set(0.48 + i * 0.16, 0.36 - i * 0.32, -0.08 * i);
+      bR.rotation.set(0, Math.PI, -(1.06 + i * 0.32));
       wingPivotR.add(bR);
     }
     torsoPivot.add(wingPivotL, wingPivotR);
   }
 
+  if (lvl >= 7) {
+    const crown = new THREE.Mesh(createExtrudedBladeGeo(0.68, 0.18, 0, 0.04), goldTrimMat);
+    crown.position.set(0, 1.08, 0.08);
+    headPivot.add(crown);
+  }
+
+  // Lv.8: Jubah Perang & Halo Rune (Armored Battle Mantle + Sacred Halo)
   if (lvl >= 8) {
-    const mantleGeo = createSculptedLathe(
-      [
-        [0.58, -1.2],
-        [0.48, -0.4],
-        [0.36, 0.2],
-      ],
-      14,
-      10,
-      1.1,
-      0.16,
+    const mantle = new THREE.Mesh(
+      createSculptedLathe(
+        [
+          [0.58, -1.2],
+          [0.48, -0.42],
+          [0.36, 0.18],
+        ],
+        12,
+        6,
+        1.1,
+        0.16,
+      ),
+      heavyArmorMat,
     );
-    const mantle = new THREE.Mesh(mantleGeo, heavyArmorMat);
     mantle.position.set(0, 0.9, -0.48);
     mantle.rotation.x = 0.2;
     torsoPivot.add(mantle);
+
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(0.86, 0.042, 6, 24), goldTrimMat);
+    halo.position.set(0, 0.46, -0.34);
+    headPivot.add(halo);
   }
 
+  // Lv.9: Aegis Diraja (Outer Celestial Halo + Layered Royal Breastplate)
   if (lvl >= 9) {
-    const crestShield = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 1), goldTrimMat);
-    crestShield.scale.set(1.2, 0.88, 0.38);
-    crestShield.position.set(0, 0.96, 0.52);
-    torsoPivot.add(crestShield);
+    const outerHalo = new THREE.Mesh(new THREE.TorusGeometry(1.12, 0.032, 6, 26), glowMat);
+    outerHalo.position.set(0, 0.46, -0.44);
+    headPivot.add(outerHalo);
+
+    const aegisShield = new THREE.Mesh(_shieldPlateGeo, goldTrimMat);
+    aegisShield.scale.set(0.72, 0.65, 1.0);
+    aegisShield.position.set(0, 0.94, 0.46);
+    torsoPivot.add(aegisShield);
   }
 
+  // Lv.10 (Triple SSS): Regalia Maharaja + 6 Orbiting Armored Rune Shields
   let armorOrbitGroup: THREE.Group | undefined;
   if (lvl >= 10 || spiritId === 'bara') {
-    const shardCount = lvl >= 10 ? 6 : 3;
+    const plateCount = lvl >= 10 ? 6 : 3;
     armorOrbitGroup = new THREE.Group();
-    armorOrbitGroup.position.set(0, 0.55, 0);
-    for (let i = 0; i < shardCount; i++) {
-      const ang = (i / shardCount) * Math.PI * 2;
-      const shard = new THREE.Mesh(
-        new THREE.OctahedronGeometry(lvl >= 10 ? 0.22 : 0.15, 1),
+    armorOrbitGroup.position.set(0, 0.56, 0);
+    for (let i = 0; i < plateCount; i++) {
+      const ang = (i / plateCount) * Math.PI * 2;
+      const plate = new THREE.Mesh(
+        _orbitPlateGeo,
         i % 2 === 0 && lvl >= 10 ? goldTrimMat : glowMat,
       );
-      shard.scale.set(0.6, 1.85, 0.42);
-      shard.position.set(Math.cos(ang) * 1.62, Math.sin(ang * 2) * 0.25, Math.sin(ang) * 1.62);
-      shard.rotation.y = -ang;
-      armorOrbitGroup.add(shard);
+      plate.position.set(Math.cos(ang) * 1.56, Math.sin(ang * 2) * 0.22, Math.sin(ang) * 1.56);
+      plate.rotation.y = -ang + Math.PI / 2;
+      armorOrbitGroup.add(plate);
     }
     torsoPivot.add(armorOrbitGroup);
   }
 
-  // Sculpted Muscular Stand Arms + Articulated Armored Fists / Spirit Weaponry
+  // Sculpted Armored Stand Arms + Level-Scaled Gauntlets (Lv.5+)
   const upperArmStandGeo = createSculptedLathe(
     [
-      [0.145, -0.46], // Elbow
-      [0.195, -0.24], // Bicep bulge
-      [0.185, -0.06],
-      [0.14, 0.04],
+      [0.14, -0.45],
+      [0.195, -0.22],
+      [0.145, 0.04],
     ],
-    18,
-    12,
+    14,
+    8,
     0.96,
     1.04,
   );
   const forearmStandGeo = createSculptedLathe(
     [
-      [0.115, -0.44], // Wrist
-      [0.165, -0.24], // Forearm muscle
-      [0.18, -0.08],
+      [0.115, -0.44],
+      [0.17, -0.22],
       [0.145, 0.02],
     ],
-    18,
-    12,
+    14,
+    8,
     0.96,
     1.04,
   );
 
   const buildStandArm = (side: -1 | 1) => {
     const armPivot = new THREE.Group();
-    armPivot.position.set(side * 0.92 * torsoScaleX, 1.12, 0.08);
-    const deltoid = new THREE.Mesh(new THREE.SphereGeometry(0.22, 16, 12), armorMat);
+    armPivot.position.set(side * 0.88 * torsoScaleX, 1.1, 0.08);
     const upperStand = new THREE.Mesh(upperArmStandGeo, armorMat);
 
     const forearmPivot = new THREE.Group();
-    forearmPivot.position.set(0, -0.46, 0);
-    const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.15, 14, 10), heavyArmorMat);
-    const forearm = new THREE.Mesh(forearmStandGeo, lvl >= 2 ? heavyArmorMat : armorMat);
+    forearmPivot.position.set(0, -0.44, 0);
+    const forearm = new THREE.Mesh(forearmStandGeo, lvl >= 5 ? heavyArmorMat : armorMat);
 
-    // Sculpted Armored Spirit Hand (fingers + knuckle ridge + glowing aura)
-    const hand = buildAnatomicalHand(glowMat, lvl >= 6 ? goldTrimMat : glowMat, side, 1.75);
-    hand.position.set(0, -0.46, 0.02);
+    // Lv.5+: Armored beveled forearm gauntlet plates
+    if (lvl >= 5) {
+      const gauntlet = new THREE.Mesh(_orbitPlateGeo, goldTrimMat);
+      gauntlet.scale.set(0.82, 0.72, 1.2);
+      gauntlet.position.set(side * 0.14, -0.22, 0.02);
+      gauntlet.rotation.y = side * Math.PI / 2;
+      forearmPivot.add(gauntlet);
+    }
+
+    const hand = buildCombatFist(glowMat, lvl >= 6 ? goldTrimMat : glowMat, 1.58);
+    hand.position.set(0, -0.44, 0.02);
 
     if (spiritId === 'bayang') {
-      const blade = new THREE.Mesh(
-        createSculptedLathe(
-          [
-            [0.004, 0],
-            [0.075, 0.35],
-            [0.055, 0.85],
-            [0.1, 1.18],
-          ],
-          10,
-          12,
-          0.35,
-          1.15,
-        ),
-        glowMat,
-      );
-      blade.rotation.x = -Math.PI / 2;
-      blade.position.set(0, -0.52, 1.15);
+      const blade = new THREE.Mesh(_standBladeGeo, glowMat);
+      blade.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
+      blade.position.set(0, -0.5, 0.85);
       forearmPivot.add(blade);
     } else if (spiritId === 'benteng' && side === -1) {
-      const bastionShield = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.52, 0.16, 6), glowMat);
-      bastionShield.rotation.z = Math.PI / 2;
-      bastionShield.position.set(-0.22, -0.34, 0.18);
+      const bastionShield = new THREE.Mesh(_shieldPlateGeo, heavyArmorMat);
+      bastionShield.rotation.y = -Math.PI / 2;
+      bastionShield.position.set(-0.22, -0.32, 0.16);
       forearmPivot.add(bastionShield);
     } else if (spiritId === 'panah') {
       if (side === -1) {
-        const bow = new THREE.Mesh(new THREE.TorusGeometry(0.72, 0.06, 8, 22, Math.PI), glowMat);
+        const bow = new THREE.Mesh(_bowArcGeo, glowMat);
+        bow.scale.setScalar(1.48);
         bow.rotation.y = Math.PI / 2;
-        bow.position.set(0, -0.42, 0.32);
+        bow.position.set(0, -0.4, 0.32);
         forearmPivot.add(bow);
       } else {
-        const astralArrow = new THREE.Mesh(new THREE.ConeGeometry(0.09, 1.05, 8), glowMat);
+        const astralArrow = new THREE.Mesh(_standBladeGeo, glowMat);
+        astralArrow.scale.set(0.45, 0.9, 1.0);
         astralArrow.rotation.x = Math.PI / 2;
-        astralArrow.position.set(0, -0.46, 0.62);
+        astralArrow.position.set(0, -0.44, 0.56);
         forearmPivot.add(astralArrow);
       }
     }
 
-    if (lvl >= 6) {
-      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.38, 6), glowMat);
-      spike.position.set(side * 0.24, -0.18, -0.05);
-      spike.rotation.z = -side * Math.PI / 2;
-      forearmPivot.add(spike);
-    }
-
-    forearmPivot.add(elbow, forearm, hand);
-    armPivot.add(deltoid, upperStand, forearmPivot);
+    forearmPivot.add(forearm, hand);
+    armPivot.add(upperStand, forearmPivot);
     return { armPivot, forearmPivot };
   };
 
@@ -1368,12 +1075,12 @@ export function buildArticulatedStandRig(
   torsoPivot.add(standArmL.armPivot, standArmR.armPivot);
 
   const auraRing = new THREE.Mesh(
-    new THREE.RingGeometry(1.15, 1.58, 36),
+    new THREE.RingGeometry(1.15, 1.56, 28),
     new THREE.MeshBasicMaterial({
       color: standEmissive,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.74,
       depthWrite: false,
     }),
   );
@@ -1381,12 +1088,12 @@ export function buildArticulatedStandRig(
   auraRing.position.y = 0.08;
 
   const auraRingOuter = new THREE.Mesh(
-    new THREE.RingGeometry(1.75, 1.94, 36),
+    new THREE.RingGeometry(1.74, 1.94, 28),
     new THREE.MeshBasicMaterial({
       color: lvl >= 7 ? '#fde047' : standEmissive,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: lvl >= 7 ? 0.62 : 0.44,
+      opacity: lvl >= 7 ? 0.62 : 0.42,
       depthWrite: false,
     }),
   );
@@ -1454,14 +1161,15 @@ export function animateFighterRig(
 
   if (skillSlot > 0) {
     const pulse = Math.sin(elapsed * 16);
-    rig.bodyPivot.position.y = skillSlot === 2 ? Math.abs(Math.sin(elapsed * 7.5)) * 0.68 : 0.08 + pulse * 0.04;
+    rig.bodyPivot.position.y =
+      skillSlot === 2 ? Math.abs(Math.sin(elapsed * 7.5)) * 0.68 : 0.08 + pulse * 0.04;
     rig.bodyPivot.rotation.x = skillSlot === 2 ? 0.22 : -0.1;
     rig.armPivotL.rotation.set(-1.45 + pulse * 0.24, 0, -0.4);
     rig.armPivotR.rotation.set(-1.75 - pulse * 0.28, 0, 0.4);
     rig.legPivotL.rotation.x = isMoving ? Math.sin(walkPhase) * 0.6 : -0.38;
     rig.legPivotR.rotation.x = isMoving ? -Math.sin(walkPhase) * 0.6 : 0.38;
     rig.cape.rotation.x = 0.62 + Math.sin(elapsed * 18) * 0.16;
-    rig.weaponGlow.scale.setScalar(1.6);
+    rig.weaponGlow.scale.setScalar(1.5);
     applyJoints(
       -0.16,
       Math.sin(elapsed * 6) * 0.34,
@@ -1491,7 +1199,17 @@ export function animateFighterRig(
     rig.legPivotL.rotation.x = -0.45 * Math.abs(swing);
     rig.legPivotR.rotation.x = 0.48 * Math.abs(swing);
     rig.cape.rotation.x = 0.42 + Math.max(0, swing) * 0.36;
-    applyJoints(0.24 * swing, -0.58 * swing, swing * 0.1, -0.14, -1.25, -0.12, 0.58, 0.44, 0.5 * Math.abs(swing));
+    applyJoints(
+      0.24 * swing,
+      -0.58 * swing,
+      swing * 0.1,
+      -0.14,
+      -1.25,
+      -0.12,
+      0.58,
+      0.44,
+      0.5 * Math.abs(swing),
+    );
     return;
   }
 
@@ -1550,6 +1268,13 @@ export function animateFighterRig(
   }
 }
 
+function spiritWhip(p: number): number {
+  const c = Math.max(0, Math.min(1, p));
+  if (c < 0.2) return -0.34 * Math.sin((c / 0.2) * Math.PI);
+  const a = (c - 0.2) / 0.8;
+  return Math.pow(Math.sin(a * Math.PI), 0.48);
+}
+
 export function animateStandRig(
   stand: StandRig,
   opts: {
@@ -1558,30 +1283,46 @@ export function animateStandRig(
     skillSlot: 0 | 1 | 2 | 3;
     skillKind: SkillKind;
     actionHint?: 'idle' | 'ready' | 'brace' | 'attack' | 'rage' | 'victory' | 'team_combo';
+    spiritId?: SpiritId;
+    actionProgress?: number;
+    attackVariant?: number;
+    isAirborne?: boolean;
   },
 ): void {
-  const { elapsed, dt, skillSlot, skillKind, actionHint } = opts;
-  stand.auraRing.rotation.z += dt * (skillSlot === 3 || actionHint === 'team_combo' ? 6.4 : 3.2);
-  stand.auraRingOuter.rotation.z -= dt * (actionHint === 'team_combo' ? 4.4 : 2.5);
-  stand.crest.rotation.y += dt * 3.0;
+  const {
+    elapsed,
+    dt,
+    skillSlot,
+    skillKind,
+    actionHint,
+    spiritId,
+    actionProgress = 0,
+    attackVariant = 0,
+    isAirborne = false,
+  } = opts;
+  const v = ((attackVariant % 3) + 3) % 3;
+  const isHighEnergy = skillSlot === 3 || actionHint === 'rage' || actionHint === 'team_combo';
+  stand.auraRing.rotation.z += dt * (isHighEnergy ? 7.8 : actionHint === 'attack' ? 5.2 : 3.0);
+  stand.auraRingOuter.rotation.z -= dt * (isHighEnergy ? 5.2 : 2.3);
 
   if (stand.coreGem) {
-    stand.coreGem.rotation.y += dt * (skillSlot === 3 ? 6.2 : 2.8);
-    stand.coreGem.scale.setScalar(1 + Math.sin(elapsed * (skillSlot === 3 ? 16 : 6)) * 0.2);
+    const pulse = Math.sin(elapsed * (isHighEnergy ? 14 : 6.5));
+    stand.coreGem.rotation.y += dt * (isHighEnergy ? 7.4 : 2.8);
+    stand.coreGem.scale.set(0.9 + pulse * 0.14, 1.32 + pulse * 0.18, 0.56);
   }
   if (stand.wingPivotL && stand.wingPivotR) {
     const flare =
-      (skillSlot === 3 || actionHint === 'ready' || actionHint === 'team_combo' ? 0.48 : 0.16) +
-      Math.sin(elapsed * (skillSlot === 3 ? 12 : 4.5)) * 0.18;
-    stand.wingPivotL.rotation.y = flare;
-    stand.wingPivotR.rotation.y = -flare;
+      (isHighEnergy || actionHint === 'ready' || actionHint === 'attack' ? 0.56 : 0.18) +
+      Math.sin(elapsed * (isHighEnergy ? 13 : 4.2)) * (actionHint === 'attack' ? 0.28 : 0.15);
+    stand.wingPivotL.rotation.y = THREE.MathUtils.damp(stand.wingPivotL.rotation.y, flare, 12, dt);
+    stand.wingPivotR.rotation.y = THREE.MathUtils.damp(stand.wingPivotR.rotation.y, -flare, 12, dt);
   }
   if (stand.armorOrbitGroup) {
-    stand.armorOrbitGroup.rotation.y += dt * (skillSlot === 3 || actionHint === 'team_combo' ? 5.6 : 2.2);
+    stand.armorOrbitGroup.rotation.y += dt * (isHighEnergy ? 5.8 : actionHint === 'attack' ? 3.8 : 1.9);
   }
   if (stand.wispPivot) {
-    stand.wispPivot.rotation.x = 0.24 + Math.sin(elapsed * 8.2) * 0.22;
-    stand.wispPivot.rotation.z = Math.cos(elapsed * 5.6) * 0.16;
+    stand.wispPivot.rotation.x = (isAirborne ? 0.52 : 0.26) + Math.sin(elapsed * 8.2) * 0.24;
+    stand.wispPivot.rotation.z = Math.cos(elapsed * 5.6) * 0.18;
   }
 
   const tp = stand.torsoPivot;
@@ -1589,86 +1330,272 @@ export function animateStandRig(
   const fl = stand.forearmPivotL;
   const fr = stand.forearmPivotR;
 
+  let tBodyY = 0.26;
+  let tBodyPitch = 0;
+  let tTpX = 0.08;
+  let tTpY = -0.2;
+  let tTpZ = 0;
+  let tHpX = -0.04;
+  let tHpY = 0.14;
+  let tArmLX = -0.55;
+  let tArmLY = 0;
+  let tArmLZ = 0.3;
+  let tArmRX = -0.65;
+  let tArmRY = 0;
+  let tArmRZ = -0.3;
+  let tFlX = -0.95;
+  let tFrX = -0.95;
+  let dampRate = 13;
+
   if (actionHint === 'team_combo') {
-    const p1 = Math.sin(elapsed * 42);
-    const p2 = Math.sin(elapsed * 42 + Math.PI);
-    stand.bodyPivot.position.y = 0.22 + Math.sin(elapsed * 14) * 0.14;
-    if (tp) tp.rotation.set(0.32, p1 * 0.28, Math.cos(elapsed * 18) * 0.08);
-    if (hp) hp.rotation.set(-0.18, -p1 * 0.16, 0);
-    stand.armPivotL.rotation.set(-1.55 + p1 * 0.78, 0, 0.18);
-    stand.armPivotR.rotation.set(-1.55 + p2 * 0.78, 0, -0.18);
-    if (fl) fl.rotation.set(-0.35 + p1 * 0.42, 0, 0);
-    if (fr) fr.rotation.set(-0.35 + p2 * 0.42, 0, 0);
-    return;
-  }
-
-  if (actionHint === 'ready') {
-    const pulse = Math.sin(elapsed * 18);
-    stand.bodyPivot.position.y = 0.28 + pulse * 0.09;
-    if (tp) tp.rotation.set(-0.2, -0.42, 0.06);
-    if (hp) hp.rotation.set(0.14, 0.24, 0);
-    stand.armPivotL.rotation.set(-1.22, 0, 0.72);
-    stand.armPivotR.rotation.set(-1.52, 0, -0.72);
-    if (fl) fl.rotation.set(-0.85, 0, 0);
-    if (fr) fr.rotation.set(-1.05, 0, 0);
-    return;
-  }
-
-  if (actionHint === 'brace') {
-    stand.bodyPivot.position.y = 0.06;
-    if (tp) tp.rotation.set(0.2, -0.28, 0);
-    if (hp) hp.rotation.set(-0.14, 0.2, 0);
-    stand.armPivotL.rotation.set(-1.48, 0, -0.48);
-    stand.armPivotR.rotation.set(-1.58, 0, 0.48);
-    if (fl) fl.rotation.set(-1.6, 0, 0);
-    if (fr) fr.rotation.set(-1.6, 0, 0);
-    return;
-  }
-
-  if (skillKind === 'rush' && (skillSlot > 0 || actionHint === 'attack')) {
-    const p1 = Math.sin(elapsed * 36);
-    const p2 = Math.sin(elapsed * 36 + Math.PI);
-    stand.bodyPivot.position.y = 0.16 + Math.sin(elapsed * 12) * 0.14;
-    if (tp) tp.rotation.set(0.26, p1 * 0.24, 0);
-    if (hp) hp.rotation.set(-0.15, -p1 * 0.14, 0);
-    stand.armPivotL.rotation.set(-1.42 + p1 * 0.68, 0, 0.14);
-    stand.armPivotR.rotation.set(-1.42 + p2 * 0.68, 0, -0.14);
-    if (fl) fl.rotation.set(-0.42 + p1 * 0.38, 0, 0);
-    if (fr) fr.rotation.set(-0.42 + p2 * 0.38, 0, 0);
+    // Alternating whirlwind barrage with wide shoulder whip & soaring bob
+    const cycle = (elapsed * 7.5) % 3;
+    const snap = Math.sin(elapsed * 32);
+    const oppSnap = Math.sin(elapsed * 32 + Math.PI);
+    tBodyY = 0.24 + Math.sin(elapsed * 10) * 0.2;
+    tBodyPitch = 0.22 + (cycle > 1.5 ? 0.18 : -0.1);
+    tTpX = 0.36;
+    tTpY = snap * 0.55;
+    tTpZ = Math.cos(elapsed * 14) * 0.16;
+    tHpX = -0.22;
+    tHpY = -snap * 0.28;
+    tArmLX = -1.78 + snap * 0.92;
+    tArmLY = snap * 0.25;
+    tArmLZ = 0.35 + (cycle > 2 ? 0.4 : 0);
+    tArmRX = -1.78 + oppSnap * 0.92;
+    tArmRY = oppSnap * 0.25;
+    tArmRZ = -0.35 - (cycle > 2 ? 0.4 : 0);
+    tFlX = -0.18 + Math.max(0, -snap) * 0.85;
+    tFrX = -0.18 + Math.max(0, -oppSnap) * 0.85;
+    dampRate = 24;
+  } else if (actionHint === 'ready') {
+    // Coiled heroic anticipation stance before unleashing skill!
+    const pulse = Math.sin(elapsed * 14);
+    tBodyY = 0.34 + pulse * 0.11;
+    tBodyPitch = -0.12;
+    tTpX = -0.28;
+    tTpY = v === 1 ? 0.56 : -0.56;
+    tTpZ = v === 1 ? -0.12 : 0.12;
+    tHpX = 0.18;
+    tHpY = v === 1 ? -0.32 : 0.32;
+    tArmLX = -1.48;
+    tArmLZ = 0.92;
+    tArmRX = -1.85;
+    tArmRZ = -0.88;
+    tFlX = -0.68;
+    tFrX = -0.95;
+    dampRate = 15;
+  } else if (actionHint === 'brace') {
+    tBodyY = 0.04;
+    tBodyPitch = 0.1;
+    tTpX = 0.24;
+    tTpY = -0.34;
+    tTpZ = -0.08;
+    tHpX = -0.18;
+    tHpY = 0.22;
+    tArmLX = -1.58;
+    tArmLZ = -0.52;
+    tArmRX = -1.68;
+    tArmRZ = 0.52;
+    tFlX = -1.65;
+    tFrX = -1.65;
+    dampRate = 18;
+  } else if (skillSlot === 3 || actionHint === 'rage') {
+    // Multi-phase Ultimate Rage choreography: ascend -> spiral strike -> explosive cross release!
+    const p = Math.max(0, Math.min(1, actionProgress || ((elapsed * 0.9) % 1)));
+    if (p < 0.28) {
+      const k = p / 0.28;
+      tBodyY = 0.25 + k * 0.58;
+      tBodyPitch = -0.28 * k;
+      tTpX = -0.38 * k;
+      tTpY = -0.55 * k;
+      tArmLX = -2.45 * k - 0.3;
+      tArmLZ = 1.05 * k;
+      tArmRX = -2.45 * k - 0.3;
+      tArmRZ = -1.05 * k;
+      tFlX = -0.55;
+      tFrX = -0.55;
+    } else if (p < 0.72) {
+      const local = (p - 0.28) / 0.44;
+      const whip = spiritWhip(local);
+      tBodyY = 0.82 - local * 0.65;
+      tBodyPitch = 0.38 * whip;
+      tTpX = 0.46 * whip;
+      tTpY = (v === 1 ? -1 : 1) * (Math.sin(local * Math.PI * 2.2) * 0.78);
+      tTpZ = Math.sin(local * Math.PI * 2) * 0.2;
+      tArmLX = -1.85 - Math.sin(local * Math.PI * 6) * 0.65;
+      tArmRX = -1.85 + Math.sin(local * Math.PI * 6) * 0.65;
+      tArmLZ = 0.25 + (1 - whip) * 0.5;
+      tArmRZ = -0.25 - (1 - whip) * 0.5;
+      tFlX = -0.15;
+      tFrX = -0.15;
+    } else {
+      const k = (p - 0.72) / 0.28;
+      tBodyY = 0.34 - k * 0.08;
+      tBodyPitch = 0.16 * (1 - k);
+      tTpX = -0.22 * (1 - k);
+      tTpY = 0.42 * (1 - k);
+      tArmLX = -2.15 + k * 0.65;
+      tArmLZ = 0.92 - k * 0.3;
+      tArmRX = -2.15 + k * 0.65;
+      tArmRZ = -0.92 + k * 0.3;
+      tFlX = -0.28;
+      tFrX = -0.28;
+    }
+    dampRate = 22;
+  } else if (skillKind === 'rush' && (skillSlot > 0 || actionHint === 'attack')) {
+    const p = actionProgress > 0 ? actionProgress : (elapsed * 2.2) % 1;
+    if (spiritId === 'bayang') {
+      // Sweeping Assassin Twin-Scythe X-Slash!
+      const whip = spiritWhip(p);
+      tBodyY = 0.18 + Math.sin(p * Math.PI) * 0.35;
+      tBodyPitch = 0.28 * whip;
+      tTpX = 0.32 * whip;
+      tTpY = (v === 1 ? -1 : 1) * (1.05 * whip - 0.35);
+      tTpZ = 0.22 * whip;
+      tArmLX = -1.7 + 0.95 * whip;
+      tArmLY = 0.85 * whip;
+      tArmLZ = 0.82 * (1 - whip * 0.5);
+      tArmRX = -1.25 - 0.9 * whip;
+      tArmRY = -0.85 * whip;
+      tArmRZ = -0.88 * (1 - whip * 0.5);
+      tFlX = -0.22;
+      tFrX = -0.28;
+    } else if (spiritId === 'bara') {
+      // Solar Spiral Twin-Palm Burst
+      const whip = spiritWhip(p);
+      tBodyY = 0.42 + Math.sin(p * Math.PI) * 0.38;
+      tBodyPitch = -0.18 + 0.36 * whip;
+      tTpX = 0.26 * whip;
+      tTpY = Math.sin(p * Math.PI * 2) * 0.62;
+      tArmLX = -1.95 * whip - 0.3;
+      tArmLZ = 0.72 * (1 - whip) + 0.15;
+      tArmRX = -1.95 * whip - 0.3;
+      tArmRZ = -0.72 * (1 - whip) - 0.15;
+      tFlX = -0.14;
+      tFrX = -0.14;
+    } else {
+      // Explosive Guruh/Melee Dynamic Jab-Cross-Uppercut Barrage!
+      const f1 = Math.sin(elapsed * 30 + v * 1.4);
+      const f2 = Math.sin(elapsed * 30 + Math.PI + v * 1.4);
+      const upperWave = Math.sin(elapsed * 10);
+      tBodyY = 0.18 + Math.max(0, upperWave) * 0.26;
+      tBodyPitch = 0.2 + upperWave * 0.12;
+      tTpX = 0.32;
+      tTpY = f1 * 0.48;
+      tTpZ = f2 * 0.12;
+      tHpX = -0.16;
+      tHpY = -f1 * 0.24;
+      tArmLX = (v === 2 ? -2.25 : -1.52) + f1 * 0.85;
+      tArmLY = f1 * 0.22;
+      tArmLZ = 0.18 + Math.max(0, f2) * 0.28;
+      tArmRX = (v === 2 ? -2.25 : -1.52) + f2 * 0.85;
+      tArmRY = f2 * 0.22;
+      tArmRZ = -0.18 - Math.max(0, f1) * 0.28;
+      tFlX = -0.22 + Math.max(0, -f1) * 0.92;
+      tFrX = -0.22 + Math.max(0, -f2) * 0.92;
+    }
+    dampRate = 24;
   } else if (skillKind === 'dash_slam' || skillSlot === 2) {
-    const slamWave = Math.sin(elapsed * 12);
-    stand.bodyPivot.position.y = 0.36 + slamWave * 0.24;
-    if (tp) tp.rotation.set(0.3 + slamWave * 0.16, 0, 0);
-    if (hp) hp.rotation.set(-0.16, 0, 0);
-    stand.armPivotL.rotation.set(-1.28 + slamWave * 0.92, 0, 0.28);
-    stand.armPivotR.rotation.set(-1.28 + slamWave * 0.92, 0, -0.28);
-    if (fl) fl.rotation.set(-0.35, 0, 0);
-    if (fr) fr.rotation.set(-0.35, 0, 0);
+    // Titanic Overhead Arc -> Ground-Shattering Double-Fist Smash or Rising Dragon!
+    const p = actionProgress > 0 ? actionProgress : (elapsed * 1.6) % 1;
+    const isRising = isAirborne || v === 1;
+    if (isRising) {
+      const whip = spiritWhip(p);
+      tBodyY = 0.18 + whip * 0.72;
+      tBodyPitch = -0.22 + whip * 0.35;
+      tTpX = -0.34 * whip;
+      tTpY = (v === 2 ? -0.68 : 0.68) * whip;
+      tArmRX = -2.85 * whip - 0.2;
+      tArmRZ = -0.22;
+      tArmLX = 0.35;
+      tArmLZ = 0.68;
+      tFlX = -1.15;
+      tFrX = -0.12;
+    } else {
+      const arc = p < 0.36 ? p / 0.36 : 1 - (p - 0.36) / 0.64;
+      tBodyY = 0.1 + arc * 0.68;
+      tBodyPitch = -0.32 * arc + (p >= 0.36 ? 0.56 : 0);
+      tTpX = -0.38 * arc + (p >= 0.36 ? 0.52 : 0);
+      tTpY = spiritId === 'benteng' ? 0 : Math.sin(p * Math.PI) * 0.34;
+      tArmLX = -2.55 * arc + (p >= 0.36 ? -0.82 : 0);
+      tArmLZ = 0.35 + (1 - arc) * 0.2;
+      tArmRX = -2.55 * arc + (p >= 0.36 ? -0.82 : 0);
+      tArmRZ = -0.35 - (1 - arc) * 0.2;
+      tFlX = p < 0.36 ? -0.9 : -0.14;
+      tFrX = p < 0.36 ? -0.9 : -0.14;
+    }
+    dampRate = 22;
   } else if (skillKind === 'snipe_beam' || skillKind === 'projectile') {
-    stand.bodyPivot.position.y = 0.24 + Math.sin(elapsed * 6.5) * 0.1;
-    if (tp) tp.rotation.set(0.12, -0.48, 0);
-    if (hp) hp.rotation.set(0, 0.35, 0);
-    stand.armPivotL.rotation.set(-1.45, 0.25, 0.1);
-    stand.armPivotR.rotation.set(-1.25, -0.35, -0.18 + Math.sin(elapsed * 14) * 0.16);
-    if (fl) fl.rotation.set(-0.15, 0, 0);
-    if (fr) fr.rotation.set(-1.15, 0, 0);
-  } else if (skillSlot === 3 || actionHint === 'rage' || actionHint === 'victory') {
-    const swell = Math.sin(elapsed * 9.5);
-    stand.bodyPivot.position.y = 0.32 + swell * 0.18;
-    if (tp) tp.rotation.set(-0.18, Math.sin(elapsed * 4.5) * 0.24, 0);
-    if (hp) hp.rotation.set(-0.14, 0, 0);
-    stand.armPivotL.rotation.set(-1.92, 0, 0.7);
-    stand.armPivotR.rotation.set(-1.92, 0, -0.7);
-    if (fl) fl.rotation.set(-0.4, 0, 0);
-    if (fr) fr.rotation.set(-0.4, 0, 0);
+    const p = actionProgress > 0 ? actionProgress : (elapsed * 1.4) % 1;
+    const draw = p < 0.4 ? p / 0.4 : 1 - (p - 0.4) * 0.4;
+    tBodyY = 0.32 + Math.sin(elapsed * 5.2) * 0.14;
+    tBodyPitch = -0.12 + (p > 0.45 ? 0.22 : 0);
+    tTpX = 0.14;
+    tTpY = -0.78 * draw + (p > 0.45 ? 0.28 : 0);
+    tHpX = -0.05;
+    tHpY = 0.48 * draw;
+    tArmLX = -1.62;
+    tArmLY = 0.36;
+    tArmLZ = 0.12;
+    tArmRX = -1.32 - (p > 0.45 ? 0.52 : 0);
+    tArmRY = -0.62 * draw;
+    tArmRZ = -0.28;
+    tFlX = -0.1;
+    tFrX = p < 0.4 ? -1.48 : -0.15;
+    dampRate = 18;
+  } else if (actionHint === 'victory') {
+    const swell = Math.sin(elapsed * 4.5);
+    tBodyY = 0.4 + swell * 0.18;
+    tTpX = -0.22;
+    tTpY = Math.sin(elapsed * 2.8) * 0.32;
+    tHpX = -0.16;
+    tHpY = -tTpY * 0.5;
+    tArmLX = -2.25;
+    tArmLZ = 0.85;
+    tArmRX = -1.25;
+    tArmRZ = -0.58;
+    tFlX = -0.25;
+    tFrX = -1.15;
+    dampRate = 11;
   } else {
-    const hover = Math.sin(elapsed * 3.8);
-    stand.bodyPivot.position.y = 0.26 + hover * 0.16;
-    if (tp) tp.rotation.set(0.08 + hover * 0.04, -0.2, Math.cos(elapsed * 2.2) * 0.05);
-    if (hp) hp.rotation.set(-0.04, 0.14, 0);
-    stand.armPivotL.rotation.set(-0.55 + hover * 0.12, 0, 0.3);
-    stand.armPivotR.rotation.set(-0.65 - hover * 0.12, 0, -0.3);
-    if (fl) fl.rotation.set(-0.95, 0, 0);
-    if (fr) fr.rotation.set(-0.95, 0, 0);
+    // Organic hovering martial breath & floating micro-sway
+    const hover = Math.sin(elapsed * 4.1);
+    const sway = Math.cos(elapsed * 2.6);
+    tBodyY = 0.26 + hover * 0.18;
+    tBodyPitch = 0.08 + sway * 0.05;
+    tTpX = 0.1 + hover * 0.05;
+    tTpY = -0.24 + sway * 0.18;
+    tTpZ = sway * 0.07;
+    tHpX = -0.06;
+    tHpY = 0.18 - sway * 0.1;
+    tArmLX = -0.62 + hover * 0.18;
+    tArmLZ = 0.36 + sway * 0.06;
+    tArmRX = -0.78 - hover * 0.18;
+    tArmRZ = -0.36 - sway * 0.06;
+    tFlX = -1.02 + sway * 0.12;
+    tFrX = -1.02 - sway * 0.12;
+    dampRate = 11;
   }
+
+  const safeDt = Math.min(0.05, Math.max(0.001, dt));
+  stand.bodyPivot.position.y = THREE.MathUtils.damp(stand.bodyPivot.position.y, tBodyY, dampRate * 0.82, safeDt);
+  stand.bodyPivot.rotation.x = THREE.MathUtils.damp(stand.bodyPivot.rotation.x, tBodyPitch, dampRate * 0.78, safeDt);
+  if (tp) {
+    tp.rotation.x = THREE.MathUtils.damp(tp.rotation.x, tTpX, dampRate, safeDt);
+    tp.rotation.y = THREE.MathUtils.damp(tp.rotation.y, tTpY, dampRate, safeDt);
+    tp.rotation.z = THREE.MathUtils.damp(tp.rotation.z, tTpZ, dampRate, safeDt);
+  }
+  if (hp) {
+    hp.rotation.x = THREE.MathUtils.damp(hp.rotation.x, tHpX, dampRate * 0.8, safeDt);
+    hp.rotation.y = THREE.MathUtils.damp(hp.rotation.y, tHpY, dampRate * 0.8, safeDt);
+  }
+  stand.armPivotL.rotation.x = THREE.MathUtils.damp(stand.armPivotL.rotation.x, tArmLX, dampRate, safeDt);
+  stand.armPivotL.rotation.y = THREE.MathUtils.damp(stand.armPivotL.rotation.y, tArmLY, dampRate, safeDt);
+  stand.armPivotL.rotation.z = THREE.MathUtils.damp(stand.armPivotL.rotation.z, tArmLZ, dampRate, safeDt);
+  stand.armPivotR.rotation.x = THREE.MathUtils.damp(stand.armPivotR.rotation.x, tArmRX, dampRate, safeDt);
+  stand.armPivotR.rotation.y = THREE.MathUtils.damp(stand.armPivotR.rotation.y, tArmRY, dampRate, safeDt);
+  stand.armPivotR.rotation.z = THREE.MathUtils.damp(stand.armPivotR.rotation.z, tArmRZ, dampRate, safeDt);
+  if (fl) fl.rotation.x = THREE.MathUtils.damp(fl.rotation.x, tFlX, dampRate * 0.88, safeDt);
+  if (fr) fr.rotation.x = THREE.MathUtils.damp(fr.rotation.x, tFrX, dampRate * 0.88, safeDt);
 }
