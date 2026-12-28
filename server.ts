@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { SPIRITS } from './src/data/spirits.ts';
+import { FighterSimEngine } from './src/game/fighterSim.ts';
 import {
   applyTrainingAction,
   createMobaSimEngine,
@@ -11,7 +12,20 @@ import {
   MobaSimEngine,
   stepMobaSim,
 } from './src/game/mobaSim.ts';
-import { GameMode, LaneId, LobbySlot, OnlineRoomState, SpiritId, TeamSide } from './src/types/game.ts';
+import { FighterInput } from './src/types/fighter.ts';
+import {
+  ArenaStageId,
+  DuelAudioEvent,
+  DuelRoomPlayer,
+  DuelRoomState,
+  DuelRoomSummary,
+  GameMode,
+  LaneId,
+  LobbySlot,
+  OnlineRoomState,
+  SpiritId,
+  TeamSide,
+} from './src/types/game.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -30,7 +44,209 @@ interface ServerRoom {
   lastTickMs: number;
 }
 
+interface DuelServerRoom {
+  state: DuelRoomState;
+  sockets: Map<string, WebSocket>;
+  engine: FighterSimEngine | null;
+  tickInterval: NodeJS.Timeout | null;
+  lastTickMs: number;
+  seq: number;
+  moveInputs: {
+    p1: { moveX: number; moveY: number; block: boolean };
+    p2: { moveX: number; moveY: number; block: boolean };
+  };
+  tapQueues: {
+    p1: Partial<FighterInput>;
+    p2: Partial<FighterInput>;
+  };
+  audioQueue: DuelAudioEvent[];
+}
+
 const rooms = new Map<string, ServerRoom>();
+const duelRooms = new Map<string, DuelServerRoom>();
+
+function normalizeWorldCode(raw: string): string {
+  const cleaned = String(raw || '').trim();
+  // Accept classic Minecraft-style direct addresses like "sf-1234", "host:3000/SF-1234", or bare "1234"
+  const afterSlash = cleaned.includes('/') ? cleaned.split('/').pop() || cleaned : cleaned;
+  const upper = afterSlash.replace(/[^a-zA-Z0-9-]/g, '').toUpperCase();
+  if (/^\d{4}$/.test(upper)) return `SF-${upper}`;
+  return upper;
+}
+
+function generateDuelRoomCode(): string {
+  const rand = Math.floor(1000 + Math.random() * 9000);
+  const code = `SF-${rand}`;
+  return duelRooms.has(code) ? generateDuelRoomCode() : code;
+}
+
+function sanitizeArena(id: unknown): ArenaStageId {
+  if (id === 'bandar_malam' || id === 'kuil_purba' || id === 'gunung_berapi') return id;
+  return 'bandar_malam';
+}
+
+function broadcastDuelRoom(room: DuelServerRoom, payload: unknown): void {
+  const msg = JSON.stringify(payload);
+  for (const sock of room.sockets.values()) {
+    if (sock.readyState === WebSocket.OPEN) {
+      sock.send(msg);
+    }
+  }
+}
+
+function cleanupDuelRoomIfEmpty(roomId: string): void {
+  const room = duelRooms.get(roomId);
+  if (!room) return;
+  if (room.sockets.size === 0) {
+    if (room.tickInterval) clearInterval(room.tickInterval);
+    duelRooms.delete(roomId);
+  }
+}
+
+function buildDuelRoomSummaries(): DuelRoomSummary[] {
+  const list: DuelRoomSummary[] = [];
+  for (const room of duelRooms.values()) {
+    if (!room.state.isPublic || room.state.status === 'finished') continue;
+    const count = (room.state.p1.connected ? 1 : 0) + (room.state.p2?.connected ? 1 : 0);
+    if (count <= 0) continue;
+    list.push({
+      roomId: room.state.roomId,
+      worldName: room.state.worldName,
+      hostName: room.state.p1.name,
+      hostSpiritId: room.state.p1.spiritId,
+      arenaId: room.state.arenaId,
+      playerCount: count,
+      maxPlayers: 2,
+      status: room.state.status === 'in_match' ? 'in_match' : 'waiting',
+    });
+  }
+  return list.sort((a, b) => a.playerCount - b.playerCount);
+}
+
+function startDuelSimulation(room: DuelServerRoom): void {
+  if (room.tickInterval) clearInterval(room.tickInterval);
+  const p1 = room.state.p1;
+  const p2 = room.state.p2;
+  const hasHumanP2 = Boolean(p2 && p2.connected);
+
+  room.audioQueue = [];
+  room.tapQueues = { p1: {}, p2: {} };
+  room.moveInputs = {
+    p1: { moveX: 0, moveY: 0, block: false },
+    p2: { moveX: 0, moveY: 0, block: false },
+  };
+  room.seq = 0;
+
+  const hooks = {
+    onHit: (kind: 'light' | 'heavy' | 'launcher' | 'counter' | 'wall', spiritId: SpiritId) => {
+      room.audioQueue.push({ kind: 'hit', subKind: kind, spiritId });
+    },
+    onBlock: () => {
+      room.audioQueue.push({ kind: 'block' });
+    },
+    onParry: () => {
+      room.audioQueue.push({ kind: 'parry' });
+    },
+    onSummonCry: (spiritId: SpiritId, isEnemy: boolean, intensity: number) => {
+      room.audioQueue.push({ kind: 'summonCry', spiritId, isEnemy, intensity });
+    },
+    onSpecialReady: (spiritId: SpiritId, isEnemy: boolean) => {
+      room.audioQueue.push({ kind: 'specialReady', spiritId, isEnemy });
+    },
+    onSpecialUnleash: (slot: 1 | 2 | 3, spiritId: SpiritId, isPlayer: boolean) => {
+      room.audioQueue.push({ kind: 'specialUnleash', slot, spiritId, isPlayer });
+    },
+    onRageStart: (spiritId: SpiritId, isEnemy: boolean) => {
+      room.audioQueue.push({ kind: 'rageStart', spiritId, isEnemy });
+    },
+    onRageImpact: (spiritId: SpiritId, hitCount: number) => {
+      room.audioQueue.push({ kind: 'rageImpact', spiritId, hitCount });
+    },
+    onTeamComboStart: (leadSpiritId: SpiritId, isEnemy: boolean) => {
+      room.audioQueue.push({ kind: 'teamComboStart', spiritId: leadSpiritId, isEnemy });
+    },
+    onKo: () => {
+      room.audioQueue.push({ kind: 'ko' });
+    },
+    onCallout: (kind: string) => {
+      room.audioQueue.push({ kind: 'callout', subKind: kind });
+    },
+  };
+
+  room.engine = new FighterSimEngine(
+    'classic',
+    {
+      name: p1.name,
+      spiritId: p1.spiritId,
+      skinId: p1.skinId,
+      spiritLevel: p1.spiritLevel,
+      useLatestSkill: p1.useLatestSkill,
+    },
+    p2 ? p2.spiritId : undefined,
+    hooks,
+    'normal',
+    hasHumanP2,
+  );
+  if (p2) {
+    room.engine.state.p2.name = p2.name;
+    room.engine.state.p2.skinId = p2.skinId;
+    room.engine.state.p2.spiritLevel = p2.spiritLevel;
+    room.engine.state.p2.useLatestSkill = p2.useLatestSkill;
+  }
+
+  room.state.status = 'in_match';
+  room.lastTickMs = Date.now();
+
+  broadcastDuelRoom(room, {
+    type: 'duel:started',
+    room: room.state,
+    snapshot: room.engine.state,
+  });
+
+  room.tickInterval = setInterval(() => {
+    if (!room.engine) return;
+    const now = Date.now();
+    const dt = Math.min(0.05, Math.max(0.008, (now - room.lastTickMs) / 1000));
+    room.lastTickMs = now;
+
+    const p1Cmd: FighterInput = {
+      moveX: room.moveInputs.p1.moveX,
+      moveY: room.moveInputs.p1.moveY,
+      block: room.moveInputs.p1.block,
+      ...room.tapQueues.p1,
+    };
+    room.tapQueues.p1 = {};
+
+    const p2Cmd: FighterInput | undefined = hasHumanP2
+      ? {
+          moveX: room.moveInputs.p2.moveX,
+          moveY: room.moveInputs.p2.moveY,
+          block: room.moveInputs.p2.block,
+          ...room.tapQueues.p2,
+        }
+      : undefined;
+    room.tapQueues.p2 = {};
+
+    room.engine.step(dt, p1Cmd, p2Cmd);
+    const events = room.audioQueue.length > 0 ? room.audioQueue.splice(0, room.audioQueue.length) : [];
+    room.seq += 1;
+
+    broadcastDuelRoom(room, {
+      type: 'duel:state',
+      seq: room.seq,
+      snapshot: room.engine.state,
+      events,
+    });
+
+    if (room.engine.state.phase === 'match_over') {
+      room.state.status = 'finished';
+      if (room.tickInterval) {
+        clearInterval(room.tickInterval);
+        room.tickInterval = null;
+      }
+    }
+  }, 33);
+}
 
 function createEmpty10Slots(): LobbySlot[] {
   const spiritRotation: SpiritId[] = ['guruh', 'bayang', 'bara', 'benteng', 'panah'];
@@ -142,6 +358,10 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.get('/api/duel-rooms', (_req, res) => {
+    res.json({ rooms: buildDuelRoomSummaries() });
+  });
+
   app.get('/api/rooms', (_req, res) => {
     const waiting = [];
     for (const room of rooms.values()) {
@@ -167,6 +387,54 @@ async function startServer() {
   wss.on('connection', (ws) => {
     let currentRoomId: string | null = null;
     let currentPlayerId: string | null = null;
+    let currentDuelRoomId: string | null = null;
+    let currentDuelPlayerId: string | null = null;
+
+    const leaveCurrentDuelRoom = () => {
+      if (!currentDuelRoomId || !currentDuelPlayerId) return;
+      const room = duelRooms.get(currentDuelRoomId);
+      if (room) {
+        room.sockets.delete(currentDuelPlayerId);
+        if (room.state.p1.playerId === currentDuelPlayerId) {
+          if (room.state.p2 && room.state.p2.connected && room.state.status === 'waiting') {
+            // Promote P2 to host if host leaves waiting lobby
+            const nextHost: DuelRoomPlayer = { ...room.state.p2, role: 'p1' };
+            room.state.p1 = nextHost;
+            room.state.p2 = null;
+            room.state.hostId = nextHost.playerId;
+            broadcastDuelRoom(room, { type: 'duel:lobby', room: room.state });
+          } else {
+            room.state.p1.connected = false;
+            if (room.state.status === 'in_match') {
+              if (room.tickInterval) {
+                clearInterval(room.tickInterval);
+                room.tickInterval = null;
+              }
+              room.state.status = 'finished';
+              broadcastDuelRoom(room, { type: 'duel:opponent_left', reason: 'Hos telah keluar dari arena.' });
+            }
+          }
+        } else if (room.state.p2 && room.state.p2.playerId === currentDuelPlayerId) {
+          if (room.state.status === 'waiting') {
+            room.state.p2 = null;
+            broadcastDuelRoom(room, { type: 'duel:lobby', room: room.state });
+          } else {
+            room.state.p2.connected = false;
+            if (room.state.status === 'in_match') {
+              if (room.tickInterval) {
+                clearInterval(room.tickInterval);
+                room.tickInterval = null;
+              }
+              room.state.status = 'finished';
+              broadcastDuelRoom(room, { type: 'duel:opponent_left', reason: 'Lawan telah terputus sambungan.' });
+            }
+          }
+        }
+        cleanupDuelRoomIfEmpty(currentDuelRoomId);
+      }
+      currentDuelRoomId = null;
+      currentDuelPlayerId = null;
+    };
 
     const leaveCurrentRoom = () => {
       if (!currentRoomId || !currentPlayerId) return;
@@ -375,6 +643,199 @@ async function startServer() {
           return;
         }
 
+        if (msg.type === 'duel:list') {
+          ws.send(JSON.stringify({ type: 'duel:rooms', rooms: buildDuelRoomSummaries() }));
+          return;
+        }
+
+        if (msg.type === 'duel:host') {
+          leaveCurrentDuelRoom();
+          leaveCurrentRoom();
+          const playerId = String(msg.playerId || `p_${Date.now()}`);
+          const playerName = String(msg.playerName || 'Pemain').slice(0, 22);
+          const spiritId: SpiritId = SPIRITS[msg.spiritId as SpiritId] ? msg.spiritId : 'guruh';
+          const skinId = String(msg.skinId || SPIRITS[spiritId].skins[0].id);
+          const spiritLevel = Math.max(1, Math.min(10, Number(msg.spiritLevel || 1)));
+          const useLatestSkill = Boolean(msg.useLatestSkill);
+          const worldName = String(msg.worldName || `Arena ${playerName}`).trim().slice(0, 28) || `Arena ${playerName}`;
+          const arenaId = sanitizeArena(msg.arenaId);
+          const isPublic = msg.isPublic !== false;
+          const roomId = generateDuelRoomCode();
+
+          const p1: DuelRoomPlayer = {
+            playerId,
+            role: 'p1',
+            name: playerName,
+            spiritId,
+            skinId,
+            spiritLevel,
+            useLatestSkill,
+            ready: true,
+            connected: true,
+          };
+
+          const room: DuelServerRoom = {
+            state: {
+              roomId,
+              worldName,
+              arenaId,
+              isPublic,
+              hostId: playerId,
+              status: 'waiting',
+              p1,
+              p2: null,
+              createdAtMs: Date.now(),
+            },
+            sockets: new Map([[playerId, ws]]),
+            engine: null,
+            tickInterval: null,
+            lastTickMs: Date.now(),
+            seq: 0,
+            moveInputs: {
+              p1: { moveX: 0, moveY: 0, block: false },
+              p2: { moveX: 0, moveY: 0, block: false },
+            },
+            tapQueues: { p1: {}, p2: {} },
+            audioQueue: [],
+          };
+          duelRooms.set(roomId, room);
+          currentDuelRoomId = roomId;
+          currentDuelPlayerId = playerId;
+          ws.send(JSON.stringify({ type: 'duel:joined', room: room.state, role: 'p1', playerId }));
+          return;
+        }
+
+        if (msg.type === 'duel:join') {
+          leaveCurrentDuelRoom();
+          leaveCurrentRoom();
+          const code = normalizeWorldCode(String(msg.roomId || ''));
+          if (!code) {
+            ws.send(JSON.stringify({ type: 'duel:error', message: 'Sila masukkan Kod Dunia atau Alamat Server.' }));
+            return;
+          }
+          const room = duelRooms.get(code);
+          if (!room) {
+            ws.send(JSON.stringify({ type: 'duel:error', message: `Dunia "${code}" tidak ditemui atau telah ditutup.` }));
+            return;
+          }
+          if (room.state.status !== 'waiting') {
+            ws.send(JSON.stringify({ type: 'duel:error', message: 'Perlawanan di dunia ini sudah bermula.' }));
+            return;
+          }
+          if (room.state.p2 && room.state.p2.connected) {
+            ws.send(JSON.stringify({ type: 'duel:error', message: 'Dunia ini sudah penuh (2/2 pemain).' }));
+            return;
+          }
+
+          const playerId = String(msg.playerId || `p_${Date.now()}`);
+          const playerName = String(msg.playerName || 'Pencabar').slice(0, 22);
+          const spiritId: SpiritId = SPIRITS[msg.spiritId as SpiritId] ? msg.spiritId : 'bayang';
+          const skinId = String(msg.skinId || SPIRITS[spiritId].skins[0].id);
+          const spiritLevel = Math.max(1, Math.min(10, Number(msg.spiritLevel || 1)));
+          const useLatestSkill = Boolean(msg.useLatestSkill);
+
+          room.state.p2 = {
+            playerId,
+            role: 'p2',
+            name: playerName,
+            spiritId,
+            skinId,
+            spiritLevel,
+            useLatestSkill,
+            ready: true,
+            connected: true,
+          };
+          room.sockets.set(playerId, ws);
+          currentDuelRoomId = room.state.roomId;
+          currentDuelPlayerId = playerId;
+
+          ws.send(JSON.stringify({ type: 'duel:joined', room: room.state, role: 'p2', playerId }));
+          broadcastDuelRoom(room, { type: 'duel:lobby', room: room.state });
+          return;
+        }
+
+        if (msg.type === 'duel:update' && currentDuelRoomId && currentDuelPlayerId) {
+          const room = duelRooms.get(currentDuelRoomId);
+          if (!room || room.state.status !== 'waiting') return;
+          const target =
+            room.state.p1.playerId === currentDuelPlayerId
+              ? room.state.p1
+              : room.state.p2?.playerId === currentDuelPlayerId
+                ? room.state.p2
+                : null;
+          if (!target) return;
+
+          if (msg.spiritId && SPIRITS[msg.spiritId as SpiritId]) {
+            target.spiritId = msg.spiritId;
+          }
+          if (msg.skinId) target.skinId = String(msg.skinId);
+          if (typeof msg.spiritLevel === 'number') {
+            target.spiritLevel = Math.max(1, Math.min(10, msg.spiritLevel));
+          }
+          if (typeof msg.useLatestSkill === 'boolean') {
+            target.useLatestSkill = msg.useLatestSkill;
+          }
+          if (typeof msg.ready === 'boolean') {
+            target.ready = msg.ready;
+          }
+          if (currentDuelPlayerId === room.state.hostId && msg.arenaId) {
+            room.state.arenaId = sanitizeArena(msg.arenaId);
+          }
+          broadcastDuelRoom(room, { type: 'duel:lobby', room: room.state });
+          return;
+        }
+
+        if (msg.type === 'duel:start' && currentDuelRoomId && currentDuelPlayerId) {
+          const room = duelRooms.get(currentDuelRoomId);
+          if (!room || room.state.status !== 'waiting') return;
+          if (room.state.hostId !== currentDuelPlayerId) return;
+          startDuelSimulation(room);
+          return;
+        }
+
+        if (msg.type === 'duel:rematch' && currentDuelRoomId && currentDuelPlayerId) {
+          const room = duelRooms.get(currentDuelRoomId);
+          if (!room) return;
+          if (room.state.hostId !== currentDuelPlayerId && room.state.p1.connected) return;
+          if (room.state.status === 'finished') {
+            startDuelSimulation(room);
+          }
+          return;
+        }
+
+        if (msg.type === 'duel:input' && currentDuelRoomId && currentDuelPlayerId) {
+          const room = duelRooms.get(currentDuelRoomId);
+          if (!room || !room.engine || room.state.status !== 'in_match') return;
+          const role =
+            room.state.p1.playerId === currentDuelPlayerId
+              ? 'p1'
+              : room.state.p2?.playerId === currentDuelPlayerId
+                ? 'p2'
+                : null;
+          if (!role) return;
+          const input = (msg.input || {}) as Partial<FighterInput>;
+          room.moveInputs[role] = {
+            moveX: Math.max(-1, Math.min(1, Number(input.moveX || 0))),
+            moveY: Math.max(-1, Math.min(1, Number(input.moveY || 0))),
+            block: Boolean(input.block),
+          };
+          const q = room.tapQueues[role];
+          if (input.punch) q.punch = true;
+          if (input.kick) q.kick = true;
+          if (input.airCombo) q.airCombo = true;
+          if (input.special1) q.special1 = true;
+          if (input.special2) q.special2 = true;
+          if (input.rageArt) q.rageArt = true;
+          if (input.teamCombo) q.teamCombo = true;
+          if (input.dash) q.dash = input.dash;
+          return;
+        }
+
+        if (msg.type === 'duel:leave') {
+          leaveCurrentDuelRoom();
+          return;
+        }
+
         if (msg.type === 'ping') {
           ws.send(JSON.stringify({ type: 'pong', ts: msg.ts }));
           return;
@@ -389,6 +850,7 @@ async function startServer() {
     });
 
     ws.on('close', () => {
+      leaveCurrentDuelRoom();
       leaveCurrentRoom();
     });
   });

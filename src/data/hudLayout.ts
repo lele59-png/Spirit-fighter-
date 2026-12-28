@@ -34,7 +34,7 @@ export const HUD_CONTROL_LABELS: Record<HudControlId, string> = {
 export const HUD_STORAGE_KEY = 'spirit_fighter_hud_v7';
 
 export const DEFAULT_HUD_LAYOUT: HudLayout = {
-  joystick: { xPct: 14, yPct: 75, scale: 1 },
+  joystick: { xPct: 16, yPct: 71, scale: 1 },
   dash: { xPct: 57, yPct: 86, scale: 1 },
   block: { xPct: 68, yPct: 84, scale: 1 },
   punch: { xPct: 79, yPct: 82, scale: 1 },

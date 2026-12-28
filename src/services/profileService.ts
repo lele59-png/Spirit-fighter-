@@ -367,6 +367,8 @@ export async function recordMatchResult(
   let diamondsEarned = isWin ? 18 : 6;
   let starDelta = 0;
 
+  const isPractice = mode === 'training' || mode === 'boss_training';
+
   if (mode === 'arcade') {
     coinsEarned = 180 + kills * 145;
     diamondsEarned = 10 + kills * 10;
@@ -379,6 +381,10 @@ export async function recordMatchResult(
     coinsEarned = 80 + Math.min(kills * 15, 120);
     diamondsEarned = 8;
     starDelta = 0;
+  } else if (mode === 'boss_training') {
+    coinsEarned = 120 + Math.min(kills * 20, 160);
+    diamondsEarned = 12;
+    starDelta = 0;
   }
 
   if (mode !== 'arcade') {
@@ -386,7 +392,7 @@ export async function recordMatchResult(
   }
 
   // Capture defeated rival Spirit(s) on victory (players can own many!)
-  const defeatedList = mode !== 'training' ? options?.defeatedSpiritIds || [] : [];
+  const defeatedList = !isPractice ? options?.defeatedSpiritIds || [] : [];
   const nextUnlocked = new Set<SpiritId>(profile.unlockedSpirits || []);
   const nextCounts: Record<SpiritId, number> = {
     guruh: 0,
@@ -414,7 +420,7 @@ export async function recordMatchResult(
     }
   });
   let lockedSpiritUntilMs: number | null = null;
-  if (mode !== 'training' && options?.lostThreeRoundMatch) {
+  if (!isPractice && options?.lostThreeRoundMatch) {
     lockedSpiritUntilMs = nowMs + SPIRIT_DEFEAT_COOLDOWN_MS;
     nextCooldowns[spiritId] = lockedSpiritUntilMs;
   }
@@ -427,8 +433,8 @@ export async function recordMatchResult(
     diamonds: profile.diamonds + diamondsEarned,
     rankStars: nextStars,
     rankTier: getRankTierFromStars(nextStars),
-    wins: profile.wins + (mode !== 'training' && isWin ? 1 : 0),
-    losses: profile.losses + (mode !== 'training' && !isWin ? 1 : 0),
+    wins: profile.wins + (!isPractice && isWin ? 1 : 0),
+    losses: profile.losses + (!isPractice && !isWin ? 1 : 0),
     unlockedSpirits: unlockedArr,
     spiritCounts: nextCounts,
     spiritCooldowns: nextCooldowns,

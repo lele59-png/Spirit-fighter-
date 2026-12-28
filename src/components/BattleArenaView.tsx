@@ -41,10 +41,12 @@ import {
   ArenaStageId,
   BotDifficulty,
   ConnectionMode,
+  DuelAudioEvent,
   GameMode,
   PlayerProgression,
   SpiritId,
 } from '../types/game.ts';
+import { OnlineDuelMatchHandoff } from './OnlineLobbyModal.tsx';
 import { SpiritFacePortrait } from './SpiritFacePortrait.tsx';
 import { VirtualJoystick } from './VirtualJoystick.tsx';
 
@@ -55,6 +57,7 @@ interface BattleArenaViewProps {
   botDifficulty?: BotDifficulty;
   arenaId?: ArenaStageId;
   p2SpiritOverride?: SpiritId;
+  onlineDuel?: OnlineDuelMatchHandoff | null;
   t: UITranslations;
   onMatchFinished: (result: {
     won: boolean;
@@ -92,15 +95,20 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
   botDifficulty = 'normal',
   arenaId = 'gunung_berapi',
   p2SpiritOverride,
+  onlineDuel = null,
   t,
   onMatchFinished,
   onExitToTitle,
   onPlayAgainOffline,
 }) => {
   const isMultiplayer = connectionMode === 'multiplayer';
+  const isOnlineDuel = Boolean(onlineDuel);
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<FighterThreeRenderer | null>(null);
   const engineRef = useRef<FighterSimEngine | null>(null);
+  const onlineSnapRef = useRef<FightSnapshot | null>(onlineDuel?.initialSnapshot ?? null);
+  const [onlinePingMs, setOnlinePingMs] = useState<number | null>(null);
+  const [opponentLeftMsg, setOpponentLeftMsg] = useState<string | null>(null);
 
   const heldKeysRef = useRef<Record<string, boolean>>({});
   const joystickVecRef = useRef<{ x: number; z: number }>({ x: 0, z: 0 });
@@ -112,7 +120,32 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
   const lastDirTapRef = useRef<{ code: string; time: number } | null>(null);
   const pausedRef = useRef(false);
   const finishedHandledRef = useRef(false);
+  const activePointerButtonsRef = useRef<Map<number, string>>(new Map());
+  const [activeButtons, setActiveButtons] = useState<Record<string, boolean>>({});
   const [showP2TouchPad, setShowP2TouchPad] = useState(false);
+
+  const markButtonDown = (pointerId: number, btnId: string) => {
+    activePointerButtonsRef.current.set(pointerId, btnId);
+    setActiveButtons((prev) => (prev[btnId] ? prev : { ...prev, [btnId]: true }));
+  };
+
+  const markButtonUp = (pointerId: number) => {
+    const btnId = activePointerButtonsRef.current.get(pointerId);
+    if (!btnId) return;
+    activePointerButtonsRef.current.delete(pointerId);
+    let stillHeld = false;
+    activePointerButtonsRef.current.forEach((v) => {
+      if (v === btnId) stillHeld = true;
+    });
+    if (!stillHeld) {
+      setActiveButtons((prev) => {
+        if (!prev[btnId]) return prev;
+        const next = { ...prev };
+        delete next[btnId];
+        return next;
+      });
+    }
+  };
 
   const [snapshot, setSnapshot] = useState<FightSnapshot | null>(null);
   const [paused, setPaused] = useState(false);
@@ -157,6 +190,14 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
     isHeavy: boolean;
   } | null>(null);
   const hitFxTimeoutRef = useRef<number | null>(null);
+  const [rageScreenFx, setRageScreenFx] = useState<{
+    id: number;
+    phase: 'launch' | 'impact';
+    color: string;
+    title: string;
+    isEnemy: boolean;
+  } | null>(null);
+  const rageFxTimeoutRef = useRef<number | null>(null);
 
   // Initialize 3D Fighter Renderer + Sim Loop + Battle BGM
   useEffect(() => {
@@ -176,7 +217,271 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
       );
     };
 
+    const triggerRageScreenFx = (
+      phase: 'launch' | 'impact',
+      spiritId: SpiritId,
+      isEnemy: boolean,
+    ) => {
+      if (rageFxTimeoutRef.current) {
+        window.clearTimeout(rageFxTimeoutRef.current);
+      }
+      const sp = SPIRITS[spiritId];
+      const color = sp.skins[0]?.auraHex || (isEnemy ? '#f43f5e' : '#facc15');
+      setRageScreenFx({
+        id: performance.now() + Math.random(),
+        phase,
+        color,
+        title: phase === 'impact' ? 'LETUPAN ULTIMATE!' : `${sp.name.toUpperCase()} · RAGE ART`,
+        isEnemy,
+      });
+      rageFxTimeoutRef.current = window.setTimeout(
+        () => {
+          setRageScreenFx(null);
+        },
+        phase === 'impact' ? 920 : 1080,
+      );
+    };
+
+    const playEventAudio = (ev: DuelAudioEvent) => {
+      if (ev.kind === 'hit') {
+        const spId = ev.spiritId || 'guruh';
+        if (ev.subKind === 'wall') {
+          soundSynth.playWallSplat();
+          vibrateHit([65, 20, 95]);
+          triggerHitFx('HANCUR!', '#ef4444', true);
+        } else if (ev.subKind === 'counter') {
+          soundSynth.playCriticalHit();
+          vibrateHit([50, 18, 80]);
+          triggerHitFx('COUNTER!', '#f59e0b', true);
+        } else if (ev.subKind === 'launcher') {
+          soundSynth.playSkillExplosion('dash_slam', spId);
+          vibrateHit([48, 18, 72]);
+          triggerHitFx('LAMBUNG!', '#fb923c', true);
+        } else if (ev.subKind === 'heavy') {
+          soundSynth.playBasicHit(true);
+          vibrateHit([45, 18, 68]);
+          triggerHitFx('KRITIKAL!', '#facc15', true);
+        } else {
+          soundSynth.playBasicHit(false);
+          vibrateHit(32);
+          triggerHitFx('KENA!', '#ffffff', false);
+        }
+      } else if (ev.kind === 'block') {
+        soundSynth.playGuardBlock();
+        vibrateHit(20);
+        triggerHitFx('TANGKIS!', '#38bdf8', false);
+      } else if (ev.kind === 'parry') {
+        soundSynth.playParryRing();
+        vibrateHit([28, 18, 52]);
+        triggerHitFx('PARRY!!', '#22d3ee', true);
+      } else if (ev.kind === 'summonCry' && ev.spiritId) {
+        soundSynth.playSpiritSummonCry(ev.spiritId, ev.intensity ?? 0.9, Boolean(ev.isEnemy));
+      } else if (ev.kind === 'specialReady' && ev.spiritId) {
+        soundSynth.playSpecialReadyStinger(ev.spiritId);
+      } else if (ev.kind === 'specialUnleash' && ev.spiritId) {
+        const slot = ev.slot || 1;
+        soundSynth.playStandRushShout(
+          ev.isPlayer ? 'ora' : 'muda',
+          ev.spiritId,
+          slot === 3 ? 6 : 4,
+          slot === 3 ? 0.12 : 0.03,
+          ev.isPlayer ? 1.0 : 1.06,
+        );
+        vibrateHit([36, 16, 48]);
+      } else if (ev.kind === 'rageStart' && ev.spiritId) {
+        soundSynth.playUltimateBlast(ev.spiritId);
+        soundSynth.playUltimateExplosion(ev.spiritId, 0.92);
+        soundSynth.playStandRushShout(ev.isEnemy ? 'muda' : 'ora', ev.spiritId, 6, 0.16, ev.isEnemy ? 1.08 : 1.0);
+        vibrateHit([60, 24, 85, 22, 110]);
+        triggerRageScreenFx('launch', ev.spiritId, Boolean(ev.isEnemy));
+      } else if (ev.kind === 'rageImpact' && ev.spiritId) {
+        soundSynth.playUltimateImpact(ev.spiritId, ev.hitCount ?? 1, 1.15);
+        soundSynth.playUltimateExplosion(ev.spiritId, 1.2);
+        vibrateHit([95, 25, 70, 25, 130]);
+        triggerHitFx('ULTIMATE!!', '#facc15', true);
+        triggerRageScreenFx('impact', ev.spiritId, Boolean(ev.isEnemy));
+      } else if (ev.kind === 'teamComboStart' && ev.spiritId) {
+        soundSynth.playTeamComboAssault(ev.spiritId);
+        vibrateHit([55, 20, 55, 20, 95]);
+        triggerHitFx('ORA!! 5v5', '#e879f9', true);
+      } else if (ev.kind === 'ko') {
+        soundSynth.playKoImpact();
+        vibrateHit([120, 40, 140]);
+        triggerHitFx('K.O.!!', '#ef4444', true);
+      } else if (ev.kind === 'callout' && (ev.subKind === 'round' || ev.subKind === 'fight')) {
+        soundSynth.playRoundBell();
+      }
+    };
+
     soundSynth.startBattleBgm();
+
+    const renderer = new FighterThreeRenderer(host, arenaId);
+    renderer.setCameraMode(cameraModeRef.current);
+    rendererRef.current = renderer;
+
+    // ONLINE SERVER-AUTHORITATIVE WEBSOCKET DUEL MODE
+    if (onlineDuel) {
+      const ws = onlineDuel.ws;
+      const myRole = onlineDuel.role;
+      onlineSnapRef.current = onlineDuel.initialSnapshot;
+      renderer.updateSnapshot(onlineDuel.initialSnapshot);
+      setSnapshot({ ...onlineDuel.initialSnapshot });
+      setOpponentLeftMsg(null);
+
+      let lastSig = '';
+      let hudTick = 0;
+      let inputSendTick = 0;
+      let lastMoveSig = '';
+      let rafId = 0;
+
+      const onMessage = (ev: MessageEvent) => {
+        try {
+          const msg = JSON.parse(String(ev.data));
+          if (msg.type === 'pong' && typeof msg.ts === 'number') {
+            setOnlinePingMs(Math.max(1, Date.now() - msg.ts));
+          } else if (msg.type === 'duel:started') {
+            finishedHandledRef.current = false;
+            setRewards(null);
+            setOpponentLeftMsg(null);
+            const init = msg.snapshot as FightSnapshot;
+            onlineSnapRef.current = init;
+            rendererRef.current?.updateSnapshot(init);
+            setSnapshot({ ...init });
+          } else if (msg.type === 'duel:state') {
+            const st = msg.snapshot as FightSnapshot;
+            onlineSnapRef.current = st;
+            rendererRef.current?.updateSnapshot(st);
+            const events = (msg.events || []) as DuelAudioEvent[];
+            for (let i = 0; i < events.length; i++) {
+              playEventAudio(events[i]);
+            }
+            const sig = `${st.phase}|${st.round}|${st.winner}|${st.p1.hp}|${st.p2.hp}|${st.p1.comboHits}|${st.p2.comboHits}|${st.p1.specialCharges}|${st.p2.specialCharges}|${st.p1.airComboStep}|${st.callouts.length}|${st.alliedStands.length}|${st.slowMoScale < 0.72 ? 1 : 0}`;
+            if (sig !== lastSig || hudTick >= 0.055) {
+              hudTick = 0;
+              lastSig = sig;
+              setSnapshot({
+                ...st,
+                p1: { ...st.p1 },
+                p2: { ...st.p2 },
+                callouts: st.callouts.length > 0 ? [...st.callouts] : st.callouts,
+                alliedStands: st.alliedStands.length > 0 ? [...st.alliedStands] : st.alliedStands,
+                mangaFx: st.mangaFx ? { ...st.mangaFx } : null,
+              });
+            }
+          } else if (msg.type === 'duel:opponent_left') {
+            setOpponentLeftMsg(String(msg.reason || 'Lawan telah keluar dari arena.'));
+          }
+        } catch {
+          // Ignore malformed packet
+        }
+      };
+
+      const onClose = () => {
+        setOpponentLeftMsg((prev) => prev || 'Sambungan ke server terputus.');
+      };
+
+      ws.addEventListener('message', onMessage);
+      ws.addEventListener('close', onClose);
+      const pingTimer = window.setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+        }
+      }, 2500);
+
+      let lastTs = performance.now();
+      const onlineLoop = (now: number) => {
+        const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+        lastTs = now;
+        hudTick += dt;
+        inputSendTick += dt;
+
+        const keys = heldKeysRef.current;
+        let moveX = joystickVecRef.current.x;
+        let moveY = -joystickVecRef.current.z;
+        if (keys.KeyA || keys.ArrowLeft) moveX = -1;
+        else if (keys.KeyD || keys.ArrowRight) moveX = 1;
+        if (keys.KeyW || keys.ArrowUp) moveY = 1;
+        else if (keys.KeyS || keys.ArrowDown) moveY = -1;
+
+        const myFacing =
+          myRole === 'p1'
+            ? onlineSnapRef.current?.p1.facing ?? 1
+            : onlineSnapRef.current?.p2.facing ?? -1;
+        const rawMovingX = Math.abs(moveX) > 0.15;
+        const viewIsBack =
+          cameraModeRef.current === 'back'
+            ? true
+            : cameraModeRef.current === 'side'
+              ? false
+              : (rendererRef.current?.getEffectiveCameraView() ?? 'back') === 'back';
+        if (!rawMovingX) {
+          effectiveBackFlipRef.current = viewIsBack;
+        }
+        if (
+          cameraModeRef.current === 'back' ||
+          (cameraModeRef.current === 'auto' && effectiveBackFlipRef.current)
+        ) {
+          moveX *= myFacing;
+        }
+
+        const taps = pendingTapRef.current;
+        const hasTap = Boolean(
+          taps.punch ||
+            taps.kick ||
+            taps.airCombo ||
+            taps.special1 ||
+            taps.special2 ||
+            taps.rageArt ||
+            taps.teamCombo ||
+            taps.dash,
+        );
+        const block = blockHeldRef.current || Boolean(keys.KeyL || keys.ShiftLeft);
+        const moveSig = `${moveX.toFixed(2)}|${moveY.toFixed(2)}|${block ? 1 : 0}`;
+
+        if (ws.readyState === WebSocket.OPEN && (hasTap || moveSig !== lastMoveSig || inputSendTick >= 0.06)) {
+          lastMoveSig = moveSig;
+          inputSendTick = 0;
+          const cmd: FighterInput = {
+            moveX,
+            moveY,
+            block,
+            ...taps,
+          };
+          pendingTapRef.current = {};
+          ws.send(JSON.stringify({ type: 'duel:input', input: cmd }));
+        }
+
+        rafId = requestAnimationFrame(onlineLoop);
+      };
+      rafId = requestAnimationFrame(onlineLoop);
+
+      return () => {
+        cancelAnimationFrame(rafId);
+        clearInterval(pingTimer);
+        ws.removeEventListener('message', onMessage);
+        ws.removeEventListener('close', onClose);
+        try {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'duel:leave' }));
+            ws.close();
+          }
+        } catch {
+          // Ignore close errors
+        }
+        if (hitFxTimeoutRef.current) {
+          window.clearTimeout(hitFxTimeoutRef.current);
+          hitFxTimeoutRef.current = null;
+        }
+        if (rageFxTimeoutRef.current) {
+          window.clearTimeout(rageFxTimeoutRef.current);
+          rageFxTimeoutRef.current = null;
+        }
+        soundSynth.stopBattleBgm();
+        renderer.dispose();
+        rendererRef.current = null;
+        engineRef.current = null;
+      };
+    }
 
     const sp = SPIRITS[profile.selectedSpiritId];
     const engine = new FighterSimEngine(
@@ -190,87 +495,27 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
       },
       isMultiplayer ? p2SpiritOverride : undefined,
       {
-        onHit: (kind, spiritId) => {
-          if (kind === 'wall') {
-            soundSynth.playWallSplat();
-            vibrateHit([65, 20, 95]);
-            triggerHitFx('HANCUR!', '#ef4444', true);
-          } else if (kind === 'counter') {
-            soundSynth.playCriticalHit();
-            vibrateHit([50, 18, 80]);
-            triggerHitFx('COUNTER!', '#f59e0b', true);
-          } else if (kind === 'launcher') {
-            soundSynth.playSkillExplosion('dash_slam', spiritId);
-            vibrateHit([48, 18, 72]);
-            triggerHitFx('LAMBUNG!', '#fb923c', true);
-          } else if (kind === 'heavy') {
-            soundSynth.playBasicHit(true);
-            vibrateHit([45, 18, 68]);
-            triggerHitFx('KRITIKAL!', '#facc15', true);
-          } else {
-            soundSynth.playBasicHit(false);
-            vibrateHit(32);
-            triggerHitFx('KENA!', '#ffffff', false);
-          }
-        },
-        onBlock: () => {
-          soundSynth.playGuardBlock();
-          vibrateHit(20);
-          triggerHitFx('TANGKIS!', '#38bdf8', false);
-        },
-        onParry: () => {
-          soundSynth.playParryRing();
-          vibrateHit([28, 18, 52]);
-          triggerHitFx('PARRY!!', '#22d3ee', true);
-        },
-        onSummonCry: (spiritId, isEnemy, intensity) => {
-          soundSynth.playSpiritSummonCry(spiritId, intensity, isEnemy);
-        },
-        onSpecialReady: (spiritId) => {
-          soundSynth.playSpecialReadyStinger(spiritId);
-        },
-        onSpecialUnleash: (slot, spiritId, isPlayer) => {
-          soundSynth.playStandRushShout(
-            isPlayer ? 'ora' : 'muda',
-            spiritId,
-            slot === 3 ? 6 : 4,
-            slot === 3 ? 0.12 : 0.03,
-            isPlayer ? 1.0 : 1.06,
-          );
-          vibrateHit([36, 16, 48]);
-        },
-        onRageStart: (spiritId, isEnemy) => {
-          soundSynth.playUltimateBlast(spiritId);
-          soundSynth.playStandRushShout(isEnemy ? 'muda' : 'ora', spiritId, 6, 0.16, isEnemy ? 1.08 : 1.0);
-          vibrateHit([60, 24, 85]);
-        },
-        onRageImpact: (spiritId, hitCount) => {
-          soundSynth.playUltimateImpact(spiritId, hitCount, 1.05);
-          vibrateHit([75, 25, 55, 25, 115]);
-          triggerHitFx('ULTIMATE!!', '#facc15', true);
-        },
-        onTeamComboStart: (leadSpiritId) => {
-          soundSynth.playTeamComboAssault(leadSpiritId);
-          vibrateHit([55, 20, 55, 20, 95]);
-          triggerHitFx('ORA!! 5v5', '#e879f9', true);
-        },
-        onKo: () => {
-          soundSynth.playKoImpact();
-          vibrateHit([120, 40, 140]);
-          triggerHitFx('K.O.!!', '#ef4444', true);
-        },
-        onCallout: (kind) => {
-          if (kind === 'round' || kind === 'fight') soundSynth.playRoundBell();
-        },
+        onHit: (kind, spiritId) => playEventAudio({ kind: 'hit', subKind: kind, spiritId }),
+        onBlock: () => playEventAudio({ kind: 'block' }),
+        onParry: () => playEventAudio({ kind: 'parry' }),
+        onSummonCry: (spiritId, isEnemy, intensity) =>
+          playEventAudio({ kind: 'summonCry', spiritId, isEnemy, intensity }),
+        onSpecialReady: (spiritId) => playEventAudio({ kind: 'specialReady', spiritId }),
+        onSpecialUnleash: (slot, spiritId, isPlayer) =>
+          playEventAudio({ kind: 'specialUnleash', slot, spiritId, isPlayer }),
+        onRageStart: (spiritId, isEnemy) =>
+          playEventAudio({ kind: 'rageStart', spiritId, isEnemy }),
+        onRageImpact: (spiritId, hitCount) =>
+          playEventAudio({ kind: 'rageImpact', spiritId, hitCount }),
+        onTeamComboStart: (leadSpiritId) =>
+          playEventAudio({ kind: 'teamComboStart', spiritId: leadSpiritId }),
+        onKo: () => playEventAudio({ kind: 'ko' }),
+        onCallout: (kind) => playEventAudio({ kind: 'callout', subKind: kind }),
       },
       botDifficulty,
       isMultiplayer,
     );
     engineRef.current = engine;
-
-    const renderer = new FighterThreeRenderer(host, arenaId);
-    renderer.setCameraMode(cameraModeRef.current);
-    rendererRef.current = renderer;
     renderer.updateSnapshot(engine.state);
     setSnapshot({ ...engine.state });
 
@@ -370,7 +615,7 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
       rendererRef.current = null;
       engineRef.current = null;
     };
-  }, [mode, profile, botDifficulty, arenaId, isMultiplayer, p2SpiritOverride]);
+  }, [mode, profile, botDifficulty, arenaId, isMultiplayer, p2SpiritOverride, onlineDuel]);
 
   // Pause/unpause Battle BGM alongside modals & HUD editor
   useEffect(() => {
@@ -381,8 +626,13 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
   useEffect(() => {
     if (!snapshot || snapshot.phase !== 'match_over' || finishedHandledRef.current) return;
     finishedHandledRef.current = true;
-    const won = mode === 'arcade' ? snapshot.opponentsDefeated >= 1 : snapshot.winner === 'p1';
-    const lostThreeRoundMatch = !isMultiplayer && mode !== 'training' && snapshot.winner === 'p2';
+    const won = isOnlineDuel && onlineDuel
+      ? snapshot.winner === onlineDuel.role
+      : mode === 'arcade'
+        ? snapshot.opponentsDefeated >= 1
+        : snapshot.winner === 'p1';
+    const isPractice = mode === 'training' || mode === 'boss_training';
+    const lostThreeRoundMatch = !isMultiplayer && !isOnlineDuel && !isPractice && snapshot.winner === 'p2';
     soundSynth.playVictory(won);
     onMatchFinished({
       won,
@@ -395,7 +645,7 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
     }).then((res) => {
       setRewards({ won, ...res });
     });
-  }, [mode, snapshot, onMatchFinished]);
+  }, [mode, snapshot, onMatchFinished, isMultiplayer, isOnlineDuel, onlineDuel]);
 
   // Keyboard shortcuts for arena fighting controls
   useEffect(() => {
@@ -466,6 +716,8 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
       blockHeldRef.current = false;
       p2BlockHeldRef.current = false;
       p2MoveTouchRef.current = 0;
+      activePointerButtonsRef.current.clear();
+      setActiveButtons({});
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -527,6 +779,7 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
   };
 
   const endControlDrag = (e: React.PointerEvent) => {
+    markButtonUp(e.pointerId);
     if (dragStateRef.current?.pointerId === e.pointerId) {
       dragStateRef.current = null;
     }
@@ -547,9 +800,11 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
   const p2WhitePct = p2 ? Math.max(p2HpPct, Math.min(100, (p2.whiteHp / p2.maxHp) * 100)) : 100;
   const p1RageReady = Boolean(p1 && (p1.heat >= 100 || p1HpPct <= 34) && p1.cooldowns[2] <= 0);
   const p2RageReady = Boolean(p2 && (p2.heat >= 100 || p2HpPct <= 34));
+  const isPractice = mode === 'training' || mode === 'boss_training';
+  const isBossTraining = mode === 'boss_training';
   const p1TeamPct = p1 ? Math.min(100, Math.round(p1.teamGauge)) : 0;
-  const p1TeamReady = Boolean(p1 && (mode === 'training' || p1.teamGauge >= 100));
-  const p1SpecialLocked = Boolean(mode !== 'training' && p1 && p1.specialCharges <= 0);
+  const p1TeamReady = Boolean(p1 && (isPractice || p1.teamGauge >= 100));
+  const p1SpecialLocked = Boolean(!isPractice && p1 && p1.specialCharges <= 0);
   const p1MaxSpecial = p1?.maxSpecialCharges || 3;
   const p2MaxSpecial = p2?.maxSpecialCharges || 3;
   const roundPips = Array.from({ length: snapshot?.maxRoundsToWin || (mode === 'arcade' ? 3 : 2) }, (_, idx) => idx);
@@ -559,9 +814,85 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
     snapshot?.round && snapshot.round >= maxRoundsTotal ? 'RF' : `R${snapshot?.round || 1}`;
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#07050a]">
+    <div
+      className={`relative h-full w-full overflow-hidden bg-[#07050a] ${
+        rageScreenFx?.phase === 'impact' ? 'animate-rage-shake' : ''
+      }`}
+    >
       {/* Isolated 3D WebGL Arena Canvas */}
       <div ref={canvasHostRef} className="absolute inset-0 h-full w-full" />
+
+      {/* Dramatic Full-Screen Ultimate (Rage Art) Visual Explosion Overlay */}
+      {rageScreenFx && (
+        <div
+          key={rageScreenFx.id}
+          className="pointer-events-none absolute inset-0 z-30 overflow-hidden"
+        >
+          {/* Spirit-colored pulsing vignette & glowing energy border */}
+          <div
+            className="animate-rage-vignette absolute inset-0"
+            style={{
+              background: `radial-gradient(circle at center, transparent 22%, ${rageScreenFx.color}55 68%, ${rageScreenFx.color}cc 100%)`,
+              boxShadow: `inset 0 0 90px ${rageScreenFx.color}`,
+            }}
+          />
+          {/* Brief blinding white-hot detonation flash */}
+          <div
+            className="animate-rage-flash absolute inset-0"
+            style={{
+              background:
+                rageScreenFx.phase === 'impact'
+                  ? `radial-gradient(circle at center, #ffffff 0%, #fef08a 38%, ${rageScreenFx.color}99 80%, transparent 100%)`
+                  : `radial-gradient(circle at center, #ffffffcc 0%, ${rageScreenFx.color}55 55%, transparent 100%)`,
+            }}
+          />
+          {/* Twin concentric viewport shockwave rings */}
+          <div
+            className="animate-rage-ring absolute left-1/2 top-1/2 h-[42vmax] w-[42vmax] rounded-full border-[6px]"
+            style={{
+              borderColor: '#fef08a',
+              boxShadow: `0 0 42px ${rageScreenFx.color}, inset 0 0 36px ${rageScreenFx.color}`,
+            }}
+          />
+          <div
+            className="animate-rage-ring absolute left-1/2 top-1/2 h-[28vmax] w-[28vmax] rounded-full border-[4px]"
+            style={{
+              borderColor: '#ffffff',
+              animationDelay: '0.08s',
+              boxShadow: `0 0 28px ${rageScreenFx.color}`,
+            }}
+          />
+          {/* Sweeping diagonal anime energy slash streaks along upper/lower thirds */}
+          <div
+            className="animate-rage-slash absolute left-0 top-[20%] h-2.5 w-full"
+            style={{
+              background: `linear-gradient(90deg, transparent 0%, ${rageScreenFx.color} 35%, #ffffff 55%, ${rageScreenFx.color} 80%, transparent 100%)`,
+              boxShadow: `0 0 24px ${rageScreenFx.color}`,
+            }}
+          />
+          <div
+            className="animate-rage-slash absolute left-0 bottom-[22%] h-2 w-full"
+            style={{
+              animationDelay: '0.06s',
+              background: `linear-gradient(90deg, transparent 0%, #fef08a 30%, #ffffff 55%, ${rageScreenFx.color} 82%, transparent 100%)`,
+              boxShadow: `0 0 20px ${rageScreenFx.color}`,
+            }}
+          />
+          {/* High-impact Ultimate Edge Banner */}
+          <div className="absolute inset-x-0 top-[14%] sm:top-[16%] flex justify-center px-4">
+            <div
+              className="animate-rage-banner border-2 border-white bg-black/82 px-5 py-1.5 sm:px-8 sm:py-2"
+              style={{
+                boxShadow: `0 0 36px ${rageScreenFx.color}, 5px 5px 0 ${rageScreenFx.color}`,
+              }}
+            >
+              <div className="font-display text-lg sm:text-3xl font-bold uppercase tracking-[0.2em] text-white drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)]">
+                {rageScreenFx.title}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Top Subtle Crimson-Vignette Scrim for HUD legibility */}
       <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/75 via-black/30 to-transparent" />
@@ -659,7 +990,7 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
             </div>
             {p1 && (
               <div className="mt-1 flex flex-wrap items-center gap-2 px-0.5">
-                {mode !== 'training' && (
+                {!isPractice && (
                   <div className="flex items-center gap-1">
                     <span className="text-[9px] font-bold uppercase tracking-wider text-purple-300">
                       SPECIAL
@@ -692,11 +1023,11 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
                           ? 'bg-gradient-to-r from-fuchsia-400 via-amber-300 to-yellow-200'
                           : 'bg-gradient-to-r from-violet-600 to-fuchsia-400'
                       }`}
-                      style={{ width: `${mode === 'training' ? 100 : p1TeamPct}%` }}
+                      style={{ width: `${isPractice ? 100 : p1TeamPct}%` }}
                     />
                   </div>
                   <span className="font-mono-num text-[9px] font-bold text-amber-200">
-                    {mode === 'training' ? 'SIAP' : `${p1TeamPct}%`}
+                    {isPractice ? 'SIAP' : `${p1TeamPct}%`}
                   </span>
                 </div>
               </div>
@@ -708,19 +1039,28 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
         <div className="flex shrink-0 flex-col items-center">
           <div className="flex h-12 w-14 sm:h-14 sm:w-16 flex-col items-center justify-center border border-red-500/75 bg-[#0b0609]/92 shadow-[0_4px_18px_rgba(220,38,38,0.35)]">
             <span className="text-[9px] font-bold uppercase tracking-widest text-red-400">
-              {mode === 'training' ? 'LATIH' : roundLabel}
+              {isBossTraining ? 'BOSS' : mode === 'training' ? 'LATIH' : roundLabel}
             </span>
             <span className="font-mono-num text-xl sm:text-2xl font-bold leading-none text-white">
-              {mode === 'training' ? '∞' : Math.ceil(snapshot?.roundTimer || 0)}
+              {isPractice ? '∞' : Math.ceil(snapshot?.roundTimer || 0)}
             </span>
           </div>
           {mode === 'arcade' && snapshot ? (
             <div className="mt-1 -skew-x-[12deg] border border-amber-500/70 bg-[#120709]/90 px-2 py-0.5 text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-amber-300 shadow">
               LAWAN #{snapshot.stageNumber} · ×{snapshot.enemyPowerScale.toFixed(2)} · TEWAS {snapshot.opponentsDefeated}
             </div>
+          ) : isBossTraining && snapshot ? (
+            <div className="mt-1 -skew-x-[12deg] border border-amber-400/80 bg-red-950/90 px-2 py-0.5 text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-amber-200 shadow-[0_0_12px_rgba(245,158,11,0.4)]">
+              BOSS MEGA LV.10 · TUMBANG {snapshot.p1Stats.kos}
+            </div>
           ) : null}
           <div className="mt-0.5 flex items-center gap-1.5 text-[8px] sm:text-[9px] font-bold uppercase tracking-wider">
-            {isMultiplayer ? (
+            {isOnlineDuel && onlineDuel ? (
+              <span className="text-emerald-300">
+                ONLINE · {onlineDuel.room.roomId} ({onlineDuel.role.toUpperCase()})
+                {onlinePingMs !== null ? ` · ${onlinePingMs}ms` : ''}
+              </span>
+            ) : isMultiplayer ? (
               <span className="text-amber-300">2P · P1 vs P2</span>
             ) : (
               <span className={BOT_DIFFICULTY_MAP[botDifficulty].textClass}>
@@ -827,13 +1167,23 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
               </span>
             </div>
             {/* Mirrored Slanted Health Gauge */}
-            <div className="relative h-4 sm:h-5 w-full skew-x-[14deg] overflow-hidden border border-red-400/75 bg-black/80 shadow-[0_2px_10px_rgba(0,0,0,0.75)]">
+            <div
+              className={`relative h-4 sm:h-5 w-full skew-x-[14deg] overflow-hidden border bg-black/80 ${
+                isBossTraining
+                  ? 'border-amber-400 shadow-[0_0_16px_rgba(245,158,11,0.45)]'
+                  : 'border-red-400/75 shadow-[0_2px_10px_rgba(0,0,0,0.75)]'
+              }`}
+            >
               <div
                 className="absolute inset-y-0 right-0 bg-amber-300/80 transition-[width] duration-150"
                 style={{ width: `${p2WhitePct}%` }}
               />
               <div
-                className="absolute inset-y-0 right-0 bg-gradient-to-l from-red-600 via-rose-500 to-amber-400 transition-[width] duration-75"
+                className={`absolute inset-y-0 right-0 transition-[width] duration-75 ${
+                  isBossTraining
+                    ? 'bg-gradient-to-l from-purple-700 via-red-600 to-amber-300'
+                    : 'bg-gradient-to-l from-red-600 via-rose-500 to-amber-400'
+                }`}
                 style={{ width: `${p2HpPct}%` }}
               />
               <div className="absolute inset-0 bg-gradient-to-b from-white/25 to-transparent" />
@@ -868,7 +1218,7 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
                 ))}
               </div>
             </div>
-            {mode !== 'training' && p2 && (
+            {!isPractice && p2 && (
               <div className="mt-1 flex flex-row-reverse items-center gap-1 px-0.5">
                 <span className="text-[9px] font-bold uppercase tracking-wider text-rose-300">
                   SPECIAL
@@ -1050,8 +1400,8 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
         );
       })()}
 
-      {/* Training Mode Utility Buttons */}
-      {mode === 'training' && !hudEditMode && !paused && (
+      {/* Training & Boss Training Mode Utility Buttons */}
+      {isPractice && !hudEditMode && !paused && (
         <div className="pointer-events-auto absolute left-3 top-[68px] sm:top-[76px] z-10 flex flex-wrap gap-1.5">
           <button
             onClick={() => {
@@ -1061,8 +1411,18 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
             }}
             className="rounded border border-red-800/80 bg-black/80 px-2.5 py-1 text-[10px] font-bold text-zinc-100 hover:border-amber-400 cursor-pointer"
           >
-            {snapshot?.trainingAutoDummy ? 'AI: Lawan' : 'AI: Patung'}
+            {snapshot?.trainingAutoDummy ? (isBossTraining ? 'AI: Boss' : 'AI: Lawan') : 'AI: Patung'}
           </button>
+          {isBossTraining && (
+            <button
+              onClick={() => {
+                engineRef.current?.cycleTrainingBoss();
+              }}
+              className="rounded border border-red-500/80 bg-red-950/85 px-2.5 py-1 text-[10px] font-bold text-amber-200 hover:border-amber-300 cursor-pointer"
+            >
+              Tukar Boss
+            </button>
+          )}
           <button
             onClick={() => {
               engineRef.current?.fillBothHeat();
@@ -1103,46 +1463,60 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
           />
         </div>
 
-        {/* Punch (P) — Dial-a-Combo Jab/Cross/Uppercut */}
+        {/* Punch (P) — Joystick-Aimed Dial-a-Combo Jab/Cross/Uppercut */}
         <div
-          style={controlStyle('punch')}
+          style={{ ...controlStyle('punch'), touchAction: 'none' }}
           onPointerDown={(e) => {
             if (hudEditMode) startControlDrag('punch', e);
             else {
+              e.stopPropagation();
               e.preventDefault();
+              markButtonDown(e.pointerId, 'punch');
               pendingTapRef.current.punch = true;
             }
           }}
-          className={`pointer-events-auto absolute ${
+          onPointerUp={(e) => markButtonUp(e.pointerId)}
+          onPointerCancel={(e) => markButtonUp(e.pointerId)}
+          className={`pointer-events-auto absolute select-none ${
             hudEditMode && selectedControl === 'punch' ? 'ring-2 ring-amber-300 rounded-full' : ''
           }`}
         >
           <button
             type="button"
-            className="flex h-16 w-16 sm:h-[72px] sm:w-[72px] flex-col items-center justify-center rounded-full border-2 border-amber-300/90 bg-gradient-to-b from-amber-500/90 to-red-700/95 text-white shadow-[0_6px_18px_rgba(245,158,11,0.45)] active:scale-95 cursor-pointer"
+            style={{ touchAction: 'none' }}
+            className={`flex h-16 w-16 sm:h-[72px] sm:w-[72px] flex-col items-center justify-center rounded-full border-2 border-amber-300/90 bg-gradient-to-b from-amber-500/90 to-red-700/95 text-white shadow-[0_6px_18px_rgba(245,158,11,0.45)] transition-transform cursor-pointer ${
+              activeButtons.punch ? 'scale-90 brightness-125 ring-2 ring-white/80' : 'active:scale-90'
+            }`}
           >
             <Swords className="h-5 w-5 sm:h-6 sm:w-6" />
             <span className="font-display text-[10px] font-bold tracking-wider">TUMBUK</span>
           </button>
         </div>
 
-        {/* Kick (K) — Roundhouse / Low Sweep / Air Kick */}
+        {/* Kick (K) — Joystick-Aimed Roundhouse / Low Sweep / Air Kick */}
         <div
-          style={controlStyle('kick')}
+          style={{ ...controlStyle('kick'), touchAction: 'none' }}
           onPointerDown={(e) => {
             if (hudEditMode) startControlDrag('kick', e);
             else {
+              e.stopPropagation();
               e.preventDefault();
+              markButtonDown(e.pointerId, 'kick');
               pendingTapRef.current.kick = true;
             }
           }}
-          className={`pointer-events-auto absolute ${
+          onPointerUp={(e) => markButtonUp(e.pointerId)}
+          onPointerCancel={(e) => markButtonUp(e.pointerId)}
+          className={`pointer-events-auto absolute select-none ${
             hudEditMode && selectedControl === 'kick' ? 'ring-2 ring-amber-300 rounded-full' : ''
           }`}
         >
           <button
             type="button"
-            className="flex h-14 w-14 sm:h-16 sm:w-16 flex-col items-center justify-center rounded-full border-2 border-red-400/90 bg-gradient-to-b from-red-600/90 to-red-950/95 text-white shadow-[0_6px_16px_rgba(220,38,38,0.45)] active:scale-95 cursor-pointer"
+            style={{ touchAction: 'none' }}
+            className={`flex h-14 w-14 sm:h-16 sm:w-16 flex-col items-center justify-center rounded-full border-2 border-red-400/90 bg-gradient-to-b from-red-600/90 to-red-950/95 text-white shadow-[0_6px_16px_rgba(220,38,38,0.45)] transition-transform cursor-pointer ${
+              activeButtons.kick ? 'scale-90 brightness-125 ring-2 ring-white/80' : 'active:scale-90'
+            }`}
           >
             <Flame className="h-4 w-4 sm:h-5 sm:w-5" />
             <span className="font-display text-[9px] font-bold tracking-wider">TENDANG</span>
@@ -1151,25 +1525,30 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
 
         {/* Dedicated Air Combo Launcher & Chain Button (UDARA) */}
         <div
-          style={controlStyle('airCombo')}
+          style={{ ...controlStyle('airCombo'), touchAction: 'none' }}
           onPointerDown={(e) => {
             if (hudEditMode) startControlDrag('airCombo', e);
             else {
+              e.stopPropagation();
               e.preventDefault();
+              markButtonDown(e.pointerId, 'airCombo');
               pendingTapRef.current.airCombo = true;
             }
           }}
-          className={`pointer-events-auto absolute ${
+          onPointerUp={(e) => markButtonUp(e.pointerId)}
+          onPointerCancel={(e) => markButtonUp(e.pointerId)}
+          className={`pointer-events-auto absolute select-none ${
             hudEditMode && selectedControl === 'airCombo' ? 'ring-2 ring-amber-300 rounded-full' : ''
           }`}
         >
           <button
             type="button"
-            className={`flex h-13 w-13 sm:h-15 sm:w-15 flex-col items-center justify-center rounded-full border-2 text-white active:scale-95 cursor-pointer transition ${
+            style={{ touchAction: 'none' }}
+            className={`flex h-13 w-13 sm:h-15 sm:w-15 flex-col items-center justify-center rounded-full border-2 text-white cursor-pointer transition ${
               (p1?.y ?? 0) > 0.35 || (p2?.y ?? 0) > 0.35
                 ? 'border-emerald-300 bg-gradient-to-b from-emerald-500 via-teal-600 to-cyan-900 shadow-[0_0_22px_rgba(52,211,153,0.85)]'
                 : 'border-teal-300/90 bg-gradient-to-b from-teal-600/92 to-cyan-950/95 shadow-[0_5px_15px_rgba(20,184,166,0.5)]'
-            }`}
+            } ${activeButtons.airCombo ? 'scale-90 brightness-125 ring-2 ring-white/80' : 'active:scale-90'}`}
           >
             <Wind className="h-4 w-4 sm:h-5 sm:w-5" />
             <span className="font-display text-[8px] font-bold leading-none tracking-wider">UDARA</span>
@@ -1183,53 +1562,68 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
 
         {/* Block / Just-Frame Parry (BLK) */}
         <div
-          style={controlStyle('block')}
+          style={{ ...controlStyle('block'), touchAction: 'none' }}
           onPointerDown={(e) => {
             if (hudEditMode) startControlDrag('block', e);
             else {
+              e.stopPropagation();
               e.preventDefault();
+              markButtonDown(e.pointerId, 'block');
               blockHeldRef.current = true;
             }
           }}
-          onPointerUp={() => {
+          onPointerUp={(e) => {
+            markButtonUp(e.pointerId);
             blockHeldRef.current = false;
           }}
-          onPointerLeave={() => {
+          onPointerLeave={(e) => {
+            markButtonUp(e.pointerId);
             blockHeldRef.current = false;
           }}
-          onPointerCancel={() => {
+          onPointerCancel={(e) => {
+            markButtonUp(e.pointerId);
             blockHeldRef.current = false;
           }}
-          className={`pointer-events-auto absolute ${
+          className={`pointer-events-auto absolute select-none ${
             hudEditMode && selectedControl === 'block' ? 'ring-2 ring-amber-300 rounded-full' : ''
           }`}
         >
           <button
             type="button"
-            className="flex h-13 w-13 sm:h-15 sm:w-15 flex-col items-center justify-center rounded-full border-2 border-sky-400/90 bg-gradient-to-b from-sky-700/90 to-slate-950/95 text-sky-100 shadow-[0_4px_14px_rgba(56,189,248,0.4)] active:scale-95 cursor-pointer"
+            style={{ touchAction: 'none' }}
+            className={`flex h-13 w-13 sm:h-15 sm:w-15 flex-col items-center justify-center rounded-full border-2 border-sky-400/90 bg-gradient-to-b from-sky-700/90 to-slate-950/95 text-sky-100 shadow-[0_4px_14px_rgba(56,189,248,0.4)] transition-transform cursor-pointer ${
+              activeButtons.block ? 'scale-90 brightness-125 ring-2 ring-white/80' : 'active:scale-90'
+            }`}
           >
             <Shield className="h-4 w-4 sm:h-5 sm:w-5" />
             <span className="font-display text-[8px] font-bold tracking-wider">TANGKIS</span>
           </button>
         </div>
 
-        {/* Single Directional Dash (Joystick + DASH = fast forward / backward) */}
+        {/* Single Directional Dash (Joystick + DASH = forward / backward / sky-dash) */}
         <div
-          style={controlStyle('dash')}
+          style={{ ...controlStyle('dash'), touchAction: 'none' }}
           onPointerDown={(e) => {
             if (hudEditMode) startControlDrag('dash', e);
             else {
+              e.stopPropagation();
               e.preventDefault();
+              markButtonDown(e.pointerId, 'dash');
               pendingTapRef.current.dash = 'auto';
             }
           }}
-          className={`pointer-events-auto absolute ${
+          onPointerUp={(e) => markButtonUp(e.pointerId)}
+          onPointerCancel={(e) => markButtonUp(e.pointerId)}
+          className={`pointer-events-auto absolute select-none ${
             hudEditMode && selectedControl === 'dash' ? 'ring-2 ring-amber-300 rounded-full' : ''
           }`}
         >
           <button
             type="button"
-            className="flex h-13 w-13 sm:h-15 sm:w-15 flex-col items-center justify-center rounded-full border-2 border-cyan-400/90 bg-gradient-to-b from-cyan-600/90 to-slate-950/95 text-cyan-100 shadow-[0_4px_14px_rgba(34,211,238,0.42)] active:scale-95 cursor-pointer"
+            style={{ touchAction: 'none' }}
+            className={`flex h-13 w-13 sm:h-15 sm:w-15 flex-col items-center justify-center rounded-full border-2 border-cyan-400/90 bg-gradient-to-b from-cyan-600/90 to-slate-950/95 text-cyan-100 shadow-[0_4px_14px_rgba(34,211,238,0.42)] transition-transform cursor-pointer ${
+              activeButtons.dash ? 'scale-90 brightness-125 ring-2 ring-white/80' : 'active:scale-90'
+            }`}
           >
             <Zap className="h-4 w-4 sm:h-5 sm:w-5" />
             <span className="font-display text-[8px] font-bold tracking-wider">DASH</span>
@@ -1238,30 +1632,35 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
 
         {/* Spirit Special 1 (S1 — Max 3 uses per round) */}
         <div
-          style={controlStyle('skill1')}
+          style={{ ...controlStyle('skill1'), touchAction: 'none' }}
           onPointerDown={(e) => {
             if (hudEditMode) startControlDrag('skill1', e);
             else {
+              e.stopPropagation();
               e.preventDefault();
+              markButtonDown(e.pointerId, 'skill1');
               if (!p1SpecialLocked) pendingTapRef.current.special1 = true;
             }
           }}
-          className={`pointer-events-auto absolute ${
+          onPointerUp={(e) => markButtonUp(e.pointerId)}
+          onPointerCancel={(e) => markButtonUp(e.pointerId)}
+          className={`pointer-events-auto absolute select-none ${
             hudEditMode && selectedControl === 'skill1' ? 'ring-2 ring-amber-300 rounded-full' : ''
           }`}
         >
           <button
             type="button"
             disabled={p1SpecialLocked && !hudEditMode}
+            style={{ touchAction: 'none' }}
             className={`relative flex h-12 w-12 sm:h-14 sm:w-14 flex-col items-center justify-center overflow-hidden rounded-full border-2 transition ${
               p1SpecialLocked
                 ? 'border-zinc-700 bg-zinc-950/90 text-zinc-500 opacity-55 grayscale cursor-not-allowed'
-                : 'border-purple-400/90 bg-[#1a0d26]/95 text-purple-100 active:scale-95 cursor-pointer'
-            }`}
+                : 'border-purple-400/90 bg-[#1a0d26]/95 text-purple-100 cursor-pointer'
+            } ${activeButtons.skill1 && !p1SpecialLocked ? 'scale-90 brightness-125 ring-2 ring-white/80' : 'active:scale-90'}`}
           >
             <span className="font-display text-xs font-bold leading-none">S1</span>
             <span className="font-mono-num text-[8px] font-bold text-purple-200">
-              {mode === 'training' ? '∞' : p1SpecialLocked ? 'HABIS' : `${p1?.specialCharges ?? 3}/${p1MaxSpecial}`}
+              {isPractice ? '∞' : p1SpecialLocked ? 'HABIS' : `${p1?.specialCharges ?? 3}/${p1MaxSpecial}`}
             </span>
             {!p1SpecialLocked && (p1?.cooldowns[0] || 0) > 0 && (
               <div className="absolute inset-0 flex items-center justify-center bg-black/75 font-mono-num text-xs font-bold text-white">
@@ -1273,30 +1672,35 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
 
         {/* Spirit Launcher Special 2 (S2 — Max 3 uses per round) */}
         <div
-          style={controlStyle('skill2')}
+          style={{ ...controlStyle('skill2'), touchAction: 'none' }}
           onPointerDown={(e) => {
             if (hudEditMode) startControlDrag('skill2', e);
             else {
+              e.stopPropagation();
               e.preventDefault();
+              markButtonDown(e.pointerId, 'skill2');
               if (!p1SpecialLocked) pendingTapRef.current.special2 = true;
             }
           }}
-          className={`pointer-events-auto absolute ${
+          onPointerUp={(e) => markButtonUp(e.pointerId)}
+          onPointerCancel={(e) => markButtonUp(e.pointerId)}
+          className={`pointer-events-auto absolute select-none ${
             hudEditMode && selectedControl === 'skill2' ? 'ring-2 ring-amber-300 rounded-full' : ''
           }`}
         >
           <button
             type="button"
             disabled={p1SpecialLocked && !hudEditMode}
+            style={{ touchAction: 'none' }}
             className={`relative flex h-12 w-12 sm:h-14 sm:w-14 flex-col items-center justify-center overflow-hidden rounded-full border-2 transition ${
               p1SpecialLocked
                 ? 'border-zinc-700 bg-zinc-950/90 text-zinc-500 opacity-55 grayscale cursor-not-allowed'
-                : 'border-rose-400/90 bg-[#2b0b12]/95 text-rose-100 active:scale-95 cursor-pointer'
-            }`}
+                : 'border-rose-400/90 bg-[#2b0b12]/95 text-rose-100 cursor-pointer'
+            } ${activeButtons.skill2 && !p1SpecialLocked ? 'scale-90 brightness-125 ring-2 ring-white/80' : 'active:scale-90'}`}
           >
             <span className="font-display text-xs font-bold leading-none">S2</span>
             <span className="font-mono-num text-[8px] font-bold text-rose-200">
-              {mode === 'training' ? '∞' : p1SpecialLocked ? 'HABIS' : `${p1?.specialCharges ?? 3}/${p1MaxSpecial}`}
+              {isPractice ? '∞' : p1SpecialLocked ? 'HABIS' : `${p1?.specialCharges ?? 3}/${p1MaxSpecial}`}
             </span>
             {!p1SpecialLocked && (p1?.cooldowns[1] || 0) > 0 && (
               <div className="absolute inset-0 flex items-center justify-center bg-black/75 font-mono-num text-xs font-bold text-white">
@@ -1308,58 +1712,68 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
 
         {/* 5v5 TEAM COMBO (5× Guardian Spirits Synchronized Assault) */}
         <div
-          style={controlStyle('teamCombo')}
+          style={{ ...controlStyle('teamCombo'), touchAction: 'none' }}
           onPointerDown={(e) => {
             if (hudEditMode) startControlDrag('teamCombo', e);
             else {
+              e.stopPropagation();
               e.preventDefault();
+              markButtonDown(e.pointerId, 'teamCombo');
               if (p1TeamReady) pendingTapRef.current.teamCombo = true;
             }
           }}
-          className={`pointer-events-auto absolute ${
+          onPointerUp={(e) => markButtonUp(e.pointerId)}
+          onPointerCancel={(e) => markButtonUp(e.pointerId)}
+          className={`pointer-events-auto absolute select-none ${
             hudEditMode && selectedControl === 'teamCombo' ? 'ring-2 ring-amber-300 rounded-full' : ''
           }`}
         >
           <button
             type="button"
             disabled={!p1TeamReady && !hudEditMode}
+            style={{ touchAction: 'none' }}
             className={`relative flex h-13 w-13 sm:h-15 sm:w-15 flex-col items-center justify-center overflow-hidden rounded-full border-2 transition ${
               p1TeamReady
-                ? 'border-amber-300 bg-gradient-to-b from-fuchsia-600 via-purple-700 to-indigo-950 text-white shadow-[0_0_22px_rgba(217,70,239,0.85)] active:scale-95 cursor-pointer'
+                ? 'border-amber-300 bg-gradient-to-b from-fuchsia-600 via-purple-700 to-indigo-950 text-white shadow-[0_0_22px_rgba(217,70,239,0.85)] cursor-pointer'
                 : 'border-fuchsia-950/90 bg-[#13071c]/90 text-fuchsia-300/70 opacity-75 cursor-not-allowed'
-            }`}
+            } ${activeButtons.teamCombo && p1TeamReady ? 'scale-90 brightness-125 ring-2 ring-white/80' : 'active:scale-90'}`}
           >
             <Users className="h-4 w-4 sm:h-5 sm:w-5" />
             <span className="font-display text-[8px] sm:text-[9px] font-bold leading-none tracking-wider">
               5v5 ROH
             </span>
             <span className="font-mono-num text-[7px] font-bold text-amber-200">
-              {mode === 'training' ? '∞' : p1TeamReady ? 'SIAP' : `${p1TeamPct}%`}
+              {isPractice ? '∞' : p1TeamReady ? 'SIAP' : `${p1TeamPct}%`}
             </span>
           </button>
         </div>
 
         {/* RAGE ART / FATAL BLOW (Ultimate) */}
         <div
-          style={controlStyle('rage')}
+          style={{ ...controlStyle('rage'), touchAction: 'none' }}
           onPointerDown={(e) => {
             if (hudEditMode) startControlDrag('rage', e);
             else {
+              e.stopPropagation();
               e.preventDefault();
+              markButtonDown(e.pointerId, 'rage');
               pendingTapRef.current.rageArt = true;
             }
           }}
-          className={`pointer-events-auto absolute ${
+          onPointerUp={(e) => markButtonUp(e.pointerId)}
+          onPointerCancel={(e) => markButtonUp(e.pointerId)}
+          className={`pointer-events-auto absolute select-none ${
             hudEditMode && selectedControl === 'rage' ? 'ring-2 ring-amber-300 rounded-full' : ''
           }`}
         >
           <button
             type="button"
-            className={`relative flex h-14 w-14 sm:h-16 sm:w-16 flex-col items-center justify-center overflow-hidden rounded-full border-2 active:scale-95 cursor-pointer ${
+            style={{ touchAction: 'none' }}
+            className={`relative flex h-14 w-14 sm:h-16 sm:w-16 flex-col items-center justify-center overflow-hidden rounded-full border-2 transition-transform cursor-pointer ${
               p1RageReady
                 ? 'border-yellow-300 bg-gradient-to-b from-red-600 via-orange-600 to-amber-500 text-white shadow-[0_0_24px_rgba(251,191,36,0.9)]'
                 : 'border-red-900/80 bg-[#140709]/92 text-zinc-400'
-            }`}
+            } ${activeButtons.rage ? 'scale-90 brightness-125 ring-2 ring-white/80' : 'active:scale-90'}`}
           >
             <Sparkles className="h-4 w-4 sm:h-5 sm:w-5" />
             <span className="font-display text-[9px] font-bold tracking-wider">RAGE</span>
@@ -1373,42 +1787,49 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
 
         {/* Optional Compact P2 Touch Pad for Same-Device Mobile/Tablet Multiplayer */}
         {isMultiplayer && showP2TouchPad && !hudEditMode && (
-          <div className="pointer-events-auto absolute right-2 top-[76px] z-25 flex flex-col items-end gap-1 rounded-lg border border-rose-500/70 bg-black/78 p-1.5">
+          <div style={{ touchAction: 'none' }} className="pointer-events-auto absolute right-2 top-[76px] z-25 flex flex-col items-end gap-1 rounded-lg border border-rose-500/70 bg-black/78 p-1.5 select-none">
             <div className="text-[8px] font-bold uppercase tracking-wider text-rose-300">
               KAWALAN P2
             </div>
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onPointerDown={() => (p2MoveTouchRef.current = -1)}
+                style={{ touchAction: 'none' }}
+                onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); p2MoveTouchRef.current = -1; }}
                 onPointerUp={() => (p2MoveTouchRef.current = 0)}
                 onPointerLeave={() => (p2MoveTouchRef.current = 0)}
-                className="h-8 w-8 rounded border border-rose-400/70 bg-rose-950/80 text-[10px] font-bold text-white cursor-pointer"
+                onPointerCancel={() => (p2MoveTouchRef.current = 0)}
+                className="h-8 w-8 rounded border border-rose-400/70 bg-rose-950/80 text-[10px] font-bold text-white active:scale-90 cursor-pointer"
               >
                 ◀
               </button>
               <button
                 type="button"
-                onPointerDown={() => (p2MoveTouchRef.current = 1)}
+                style={{ touchAction: 'none' }}
+                onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); p2MoveTouchRef.current = 1; }}
                 onPointerUp={() => (p2MoveTouchRef.current = 0)}
                 onPointerLeave={() => (p2MoveTouchRef.current = 0)}
-                className="h-8 w-8 rounded border border-rose-400/70 bg-rose-950/80 text-[10px] font-bold text-white cursor-pointer"
+                onPointerCancel={() => (p2MoveTouchRef.current = 0)}
+                className="h-8 w-8 rounded border border-rose-400/70 bg-rose-950/80 text-[10px] font-bold text-white active:scale-90 cursor-pointer"
               >
                 ▶
               </button>
               <button
                 type="button"
-                onPointerDown={() => (p2PendingTapRef.current.dash = 'auto')}
-                className="h-8 px-2 rounded border border-cyan-400/70 bg-cyan-950/80 text-[9px] font-bold text-cyan-200 cursor-pointer"
+                style={{ touchAction: 'none' }}
+                onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); p2PendingTapRef.current.dash = 'auto'; }}
+                className="h-8 px-2 rounded border border-cyan-400/70 bg-cyan-950/80 text-[9px] font-bold text-cyan-200 active:scale-90 cursor-pointer"
               >
                 DASH
               </button>
               <button
                 type="button"
-                onPointerDown={() => (p2BlockHeldRef.current = true)}
+                style={{ touchAction: 'none' }}
+                onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); p2BlockHeldRef.current = true; }}
                 onPointerUp={() => (p2BlockHeldRef.current = false)}
                 onPointerLeave={() => (p2BlockHeldRef.current = false)}
-                className="h-8 px-2 rounded border border-sky-400/70 bg-sky-950/80 text-[9px] font-bold text-sky-200 cursor-pointer"
+                onPointerCancel={() => (p2BlockHeldRef.current = false)}
+                className="h-8 px-2 rounded border border-sky-400/70 bg-sky-950/80 text-[9px] font-bold text-sky-200 active:scale-90 cursor-pointer"
               >
                 BLK
               </button>
@@ -1416,36 +1837,41 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onPointerDown={() => (p2PendingTapRef.current.punch = true)}
-                className="h-8 px-2 rounded border border-amber-400/80 bg-amber-900/80 text-[9px] font-bold text-white cursor-pointer"
+                style={{ touchAction: 'none' }}
+                onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); p2PendingTapRef.current.punch = true; }}
+                className="h-8 px-2 rounded border border-amber-400/80 bg-amber-900/80 text-[9px] font-bold text-white active:scale-90 cursor-pointer"
               >
                 P
               </button>
               <button
                 type="button"
-                onPointerDown={() => (p2PendingTapRef.current.kick = true)}
-                className="h-8 px-2 rounded border border-orange-400/80 bg-orange-900/80 text-[9px] font-bold text-white cursor-pointer"
+                style={{ touchAction: 'none' }}
+                onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); p2PendingTapRef.current.kick = true; }}
+                className="h-8 px-2 rounded border border-orange-400/80 bg-orange-900/80 text-[9px] font-bold text-white active:scale-90 cursor-pointer"
               >
                 K
               </button>
               <button
                 type="button"
-                onPointerDown={() => (p2PendingTapRef.current.airCombo = true)}
-                className="h-8 px-2 rounded border border-emerald-400/80 bg-teal-900/85 text-[9px] font-bold text-emerald-200 cursor-pointer"
+                style={{ touchAction: 'none' }}
+                onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); p2PendingTapRef.current.airCombo = true; }}
+                className="h-8 px-2 rounded border border-emerald-400/80 bg-teal-900/85 text-[9px] font-bold text-emerald-200 active:scale-90 cursor-pointer"
               >
                 UDARA
               </button>
               <button
                 type="button"
-                onPointerDown={() => (p2PendingTapRef.current.special1 = true)}
-                className="h-8 px-2 rounded border border-purple-400/80 bg-purple-950/80 text-[9px] font-bold text-purple-200 cursor-pointer"
+                style={{ touchAction: 'none' }}
+                onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); p2PendingTapRef.current.special1 = true; }}
+                className="h-8 px-2 rounded border border-purple-400/80 bg-purple-950/80 text-[9px] font-bold text-purple-200 active:scale-90 cursor-pointer"
               >
                 S1
               </button>
               <button
                 type="button"
-                onPointerDown={() => (p2PendingTapRef.current.rageArt = true)}
-                className="h-8 px-2 rounded border border-yellow-400/80 bg-red-900/90 text-[9px] font-bold text-yellow-200 cursor-pointer"
+                style={{ touchAction: 'none' }}
+                onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); p2PendingTapRef.current.rageArt = true; }}
+                className="h-8 px-2 rounded border border-yellow-400/80 bg-red-900/90 text-[9px] font-bold text-yellow-200 active:scale-90 cursor-pointer"
               >
                 RAGE
               </button>
@@ -1635,11 +2061,23 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
 
             <div className="mt-6 flex gap-3">
               <button
-                disabled={Boolean(rewards.lockedSpiritUntilMs)}
-                onClick={onPlayAgainOffline}
+                disabled={Boolean(rewards.lockedSpiritUntilMs) || (isOnlineDuel && onlineDuel?.role === 'p2')}
+                onClick={() => {
+                  if (isOnlineDuel && onlineDuel) {
+                    if (onlineDuel.ws.readyState === WebSocket.OPEN) {
+                      onlineDuel.ws.send(JSON.stringify({ type: 'duel:rematch' }));
+                    }
+                  } else {
+                    onPlayAgainOffline();
+                  }
+                }}
                 className="flex-1 rounded-lg bg-red-600 py-2.5 text-sm font-bold text-white hover:bg-red-500 disabled:cursor-not-allowed disabled:bg-zinc-900 disabled:text-zinc-500 cursor-pointer"
               >
-                {rewards.lockedSpiritUntilMs ? 'Spirit Rehat' : t.playAgain}
+                {rewards.lockedSpiritUntilMs
+                  ? 'Spirit Rehat'
+                  : isOnlineDuel && onlineDuel?.role === 'p2'
+                    ? 'Tunggu Hos'
+                    : t.playAgain}
               </button>
               <button
                 onClick={onExitToTitle}
@@ -1648,6 +2086,22 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
                 {t.returnLobby}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Online Opponent Disconnect Notice */}
+      {opponentLeftMsg && !rewards && (
+        <div className="safe-pad absolute inset-0 z-50 flex items-center justify-center bg-black/80">
+          <div className="crimson-panel max-w-sm rounded-xl border border-amber-500/70 p-5 text-center">
+            <h3 className="font-display text-xl font-bold text-amber-300">Sambungan Tamat</h3>
+            <p className="mt-2 text-xs text-zinc-200">{opponentLeftMsg}</p>
+            <button
+              onClick={onExitToTitle}
+              className="mt-4 w-full rounded-lg bg-red-600 py-2.5 text-sm font-bold text-white hover:bg-red-500 cursor-pointer"
+            >
+              Kembali ke Lobi
+            </button>
           </div>
         </div>
       )}

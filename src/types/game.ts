@@ -1,6 +1,6 @@
 export type SpiritId = 'guruh' | 'bayang' | 'bara' | 'benteng' | 'panah';
-export type GameMode = 'arcade' | 'ranked' | 'classic' | 'training';
-export type ConnectionMode = 'offline' | 'multiplayer';
+export type GameMode = 'arcade' | 'ranked' | 'classic' | 'training' | 'boss_training';
+export type ConnectionMode = 'offline' | 'multiplayer' | 'online';
 export type TeamSide = 'blue' | 'red';
 export type LaneId = 'top' | 'mid' | 'bot';
 export type RankTier =
@@ -15,6 +15,63 @@ export type RankTier =
 export type SpiritRankGrade = 'C' | 'B' | 'A' | 'S' | 'SSS';
 export type BotDifficulty = 'senang' | 'normal' | 'ganas' | 'sukar';
 export type ArenaStageId = 'bandar_malam' | 'kuil_purba' | 'gunung_berapi';
+
+export interface DuelRoomPlayer {
+  playerId: string;
+  role: 'p1' | 'p2';
+  name: string;
+  spiritId: SpiritId;
+  skinId: string;
+  spiritLevel: number;
+  useLatestSkill: boolean;
+  ready: boolean;
+  connected: boolean;
+}
+
+export interface DuelRoomState {
+  roomId: string;
+  worldName: string;
+  arenaId: ArenaStageId;
+  isPublic: boolean;
+  hostId: string;
+  status: 'waiting' | 'in_match' | 'finished';
+  p1: DuelRoomPlayer;
+  p2: DuelRoomPlayer | null;
+  createdAtMs: number;
+}
+
+export interface DuelRoomSummary {
+  roomId: string;
+  worldName: string;
+  hostName: string;
+  hostSpiritId: SpiritId;
+  arenaId: ArenaStageId;
+  playerCount: number;
+  maxPlayers: number;
+  status: 'waiting' | 'in_match';
+}
+
+export interface DuelAudioEvent {
+  kind:
+    | 'hit'
+    | 'block'
+    | 'parry'
+    | 'summonCry'
+    | 'specialReady'
+    | 'specialUnleash'
+    | 'rageStart'
+    | 'rageImpact'
+    | 'teamComboStart'
+    | 'ko'
+    | 'callout';
+  subKind?: string;
+  spiritId?: SpiritId;
+  isEnemy?: boolean;
+  intensity?: number;
+  slot?: 1 | 2 | 3;
+  isPlayer?: boolean;
+  hitCount?: number;
+}
 
 export type SkillKind = 'rush' | 'dash_slam' | 'aoe_burst' | 'projectile' | 'shield_aura' | 'snipe_beam';
 

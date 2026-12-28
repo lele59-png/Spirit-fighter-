@@ -8,6 +8,7 @@ import {
   Coins,
   Copy,
   Crown,
+  Flame,
   Gem,
   Globe,
   Lock,
@@ -20,6 +21,7 @@ import {
   Trophy,
   User as UserIcon,
   Users,
+  Wifi,
   X,
 } from 'lucide-react';
 import { ArenaSelectModal } from './components/ArenaSelectModal.tsx';
@@ -33,6 +35,7 @@ import {
   LocalAccountSession,
 } from './components/InAppLoginModal.tsx';
 import { LandscapeStage } from './components/LandscapeLockGuard.tsx';
+import { OnlineDuelMatchHandoff, OnlineLobbyModal } from './components/OnlineLobbyModal.tsx';
 import { PlayerRegisterGate } from './components/PlayerRegisterGate.tsx';
 import { ProfileModal } from './components/ProfileModal.tsx';
 import { RosterUpgradeModal } from './components/RosterUpgradeModal.tsx';
@@ -143,6 +146,8 @@ function SpiritFighterApp() {
   const [botDifficulty, setBotDifficulty] = useState<BotDifficulty>(() => loadSavedBotDifficulty());
   const [selectedArena, setSelectedArena] = useState<ArenaStageId>(() => loadSavedArenaStage());
   const [showArenaSelect, setShowArenaSelect] = useState(false);
+  const [showOnlineLobby, setShowOnlineLobby] = useState(false);
+  const [onlineDuel, setOnlineDuel] = useState<OnlineDuelMatchHandoff | null>(null);
 
   const [showRoster, setShowRoster] = useState(false);
   const [rosterFocusSpiritId, setRosterFocusSpiritId] = useState<SpiritId | null>(null);
@@ -387,6 +392,11 @@ function SpiritFighterApp() {
       setShowRoster(true);
       return;
     }
+    if (connectionMode === 'online') {
+      setShowOnlineLobby(true);
+      return;
+    }
+    setOnlineDuel(null);
     setMatchKey((k) => k + 1);
     setScreen('playing');
   };
@@ -459,7 +469,9 @@ function SpiritFighterApp() {
       showEditProfileGate ||
       showProfile ||
       faceRevealEvent ||
-      showLeaderboard
+      showLeaderboard ||
+      showOnlineLobby ||
+      showArenaSelect
     ) {
       return;
     }
@@ -496,14 +508,16 @@ function SpiritFighterApp() {
         <BattleArenaView
           key={matchKey}
           profile={profile}
-          mode={connectionMode === 'multiplayer' ? 'classic' : selectedMode}
-          connectionMode={connectionMode}
+          mode={onlineDuel || connectionMode === 'multiplayer' ? 'classic' : selectedMode}
+          connectionMode={onlineDuel ? 'online' : connectionMode}
           botDifficulty={botDifficulty}
-          arenaId={selectedArena}
+          arenaId={onlineDuel ? onlineDuel.room.arenaId : selectedArena}
           p2SpiritOverride={connectionMode === 'multiplayer' ? p2SpiritId : undefined}
+          onlineDuel={onlineDuel}
           t={t}
           onMatchFinished={handleMatchFinished}
           onExitToTitle={() => {
+            setOnlineDuel(null);
             setScreen('title');
           }}
           onPlayAgainOffline={() => {
@@ -666,7 +680,7 @@ function SpiritFighterApp() {
                       ? 'Kalah 3 ronde — pilih Spirit lain atau tunggu'
                       : !selectedUnlocked
                         ? 'Buka Spirit di Koleksi / Kedai'
-                        : `${selectedMode === 'arcade' ? t.modeArcade : selectedMode === 'ranked' ? t.modeRanked : selectedMode === 'training' ? t.modeTraining : t.modeClassic} · Koleksi ${totalOwnedSpirits} Spirit`}
+                        : `${selectedMode === 'arcade' ? t.modeArcade : selectedMode === 'ranked' ? t.modeRanked : selectedMode === 'training' ? t.modeTraining : selectedMode === 'boss_training' ? t.modeBossTraining : t.modeClassic} · Koleksi ${totalOwnedSpirits} Spirit`}
                 </div>
               </div>
             </div>
@@ -675,7 +689,7 @@ function SpiritFighterApp() {
             </span>
           </button>
 
-          {/* Slanted 2x2 Mode Arcade Selector (One By One / Versus / Ranked / Dojo) */}
+          {/* Slanted 2x2 Mode Arcade Selector + Boss Training Mega Card */}
           <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
             {(
               [
@@ -713,35 +727,85 @@ function SpiritFighterApp() {
                 </button>
               );
             })}
+            <button
+              onClick={() => {
+                setSelectedMode('boss_training');
+                setConnectionMode('offline');
+              }}
+              title={t.modeBossTrainingDesc}
+              className={`col-span-2 flex -skew-x-[10deg] items-center justify-between gap-2 border px-3 py-1.5 sm:px-3.5 sm:py-2 text-left transition-all cursor-pointer ${
+                selectedMode === 'boss_training'
+                  ? 'border-amber-300 bg-gradient-to-r from-red-950 via-amber-900/75 to-red-950 text-white shadow-[0_0_20px_rgba(245,158,11,0.35)]'
+                  : 'border-red-900/75 bg-gradient-to-r from-[#140508]/95 via-[#1c090d]/95 to-[#140508]/95 text-zinc-200 hover:border-amber-400/80'
+              }`}
+            >
+              <div className="skew-x-[10deg] flex min-w-0 items-center gap-2">
+                <Flame
+                  className={`h-4 w-4 shrink-0 ${
+                    selectedMode === 'boss_training' ? 'text-amber-300' : 'text-red-400'
+                  }`}
+                />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-display text-xs sm:text-sm font-bold uppercase tracking-wide text-amber-200 truncate">
+                      {t.modeBossTraining}
+                    </span>
+                    <span className="border border-amber-400/60 bg-red-950/90 px-1 py-0 text-[8px] font-bold uppercase tracking-wider text-amber-300">
+                      BOSS MEGA
+                    </span>
+                  </div>
+                  <p className="text-[9px] sm:text-[10px] leading-tight text-zinc-300 truncate">
+                    {t.modeBossTrainingDesc}
+                  </p>
+                </div>
+              </div>
+              <span className="skew-x-[10deg] font-mono-num text-[10px] font-bold text-amber-300 shrink-0">
+                LV.10
+              </span>
+            </button>
           </div>
 
-          {/* Slanted CPU AI vs Local 2-Player Multiplayer Bar */}
-          <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
+          {/* 3-Way Mode Switcher: Bot AI | 2P Lokal | Online Connect */}
+          <div className="grid grid-cols-3 gap-1 sm:gap-1.5">
             <button
               onClick={() => setConnectionMode('offline')}
-              className={`flex -skew-x-[10deg] items-center justify-center gap-1.5 border py-2 text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
+              className={`flex -skew-x-[10deg] items-center justify-center gap-1 border py-2 text-[10px] sm:text-xs font-bold transition-all cursor-pointer ${
                 connectionMode === 'offline'
                   ? 'border-red-500 bg-red-950/70 text-amber-200'
                   : 'border-zinc-800 bg-[#0b0609]/88 text-zinc-400 hover:text-zinc-200'
               }`}
             >
               <Bot className="skew-x-[10deg] h-3.5 w-3.5 shrink-0" />
-              <span className="skew-x-[10deg] truncate">{t.playOffline}</span>
+              <span className="skew-x-[10deg] truncate">Bot AI</span>
             </button>
             <button
               onClick={() => setConnectionMode('multiplayer')}
-              className={`flex -skew-x-[10deg] items-center justify-center gap-1.5 border py-2 text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
+              className={`flex -skew-x-[10deg] items-center justify-center gap-1 border py-2 text-[10px] sm:text-xs font-bold transition-all cursor-pointer ${
                 connectionMode === 'multiplayer'
                   ? 'border-amber-400 bg-amber-950/65 text-amber-200'
                   : 'border-zinc-800 bg-[#0b0609]/88 text-zinc-400 hover:text-zinc-200'
               }`}
             >
               <Users className="skew-x-[10deg] h-3.5 w-3.5 shrink-0" />
-              <span className="skew-x-[10deg] truncate">{t.playMultiplayer}</span>
+              <span className="skew-x-[10deg] truncate">2P Lokal</span>
+            </button>
+            <button
+              onClick={() => {
+                setConnectionMode('online');
+                setShowOnlineLobby(true);
+              }}
+              className={`flex -skew-x-[10deg] items-center justify-center gap-1 border py-2 text-[10px] sm:text-xs font-bold transition-all cursor-pointer ${
+                connectionMode === 'online'
+                  ? 'border-emerald-400 bg-emerald-950/65 text-emerald-200'
+                  : 'border-zinc-800 bg-[#0b0609]/88 text-zinc-400 hover:text-emerald-200'
+              }`}
+            >
+              <Wifi className="skew-x-[10deg] h-3.5 w-3.5 shrink-0" />
+              <span className="skew-x-[10deg] truncate">Online</span>
             </button>
           </div>
 
-          {/* AI 1v1 Bot Difficulty OR 2P Multiplayer Spirit Picker + Arena Picker */}
+          {/* AI 1v1 Bot Difficulty OR 2P Multiplayer Spirit Picker OR Online Direct Connect Card */}
           <div className="space-y-1.5 rounded-lg border border-red-950/90 bg-[#0b0609]/92 p-2">
             {connectionMode === 'offline' ? (
               <>
@@ -777,6 +841,26 @@ function SpiritFighterApp() {
                   })}
                 </div>
               </>
+            ) : connectionMode === 'online' ? (
+              <div className="space-y-1.5 px-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                    Multiplayer Online · Direct Connect
+                  </span>
+                  <span className="text-[9px] font-semibold text-zinc-400">1v1 Masa Nyata</span>
+                </div>
+                <p className="text-[10px] text-zinc-300 leading-snug">
+                  Buka dunia anda sendiri, pilih dari senarai dunia terbuka, atau sambung terus guna Kod Dunia seperti multiplayer klasik.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowOnlineLobby(true)}
+                  className="flex w-full items-center justify-center gap-1.5 rounded border border-emerald-400/80 bg-emerald-700/85 py-1.5 text-xs font-bold text-white hover:bg-emerald-600 cursor-pointer"
+                >
+                  <Wifi className="h-3.5 w-3.5" />
+                  <span>Buka Lobi &amp; Sambung Terus</span>
+                </button>
+              </div>
             ) : (
               <>
                 <div className="flex items-center justify-between gap-2 px-0.5">
@@ -930,6 +1014,7 @@ function SpiritFighterApp() {
                     !showEditProfileGate &&
                     !showLeaderboard &&
                     !showArenaSelect &&
+                    !showOnlineLobby &&
                     !faceRevealEvent ? (
                       <SkinSkillSimulator3D
                         spiritId={selectedSpirit.id}
@@ -1316,6 +1401,24 @@ function SpiritFighterApp() {
             saveArenaStage(arena);
           }}
           onClose={() => setShowArenaSelect(false)}
+        />
+      )}
+
+      {showOnlineLobby && (
+        <OnlineLobbyModal
+          profile={profile}
+          defaultArenaId={selectedArena}
+          onClose={() => setShowOnlineLobby(false)}
+          onSwitchToLocal2P={() => {
+            setShowOnlineLobby(false);
+            setConnectionMode('multiplayer');
+          }}
+          onMatchStarted={(handoff) => {
+            setShowOnlineLobby(false);
+            setOnlineDuel(handoff);
+            setMatchKey((k) => k + 1);
+            setScreen('playing');
+          }}
         />
       )}
 

@@ -693,6 +693,80 @@ class SoundSynth {
     this.playTone('triangle', notes[3] * 2, notes[3] * 2, 0.74, 0.06, 0.32, true);
   }
 
+  /**
+   * Colossal layered explosion effect for Guardian Spirit Ultimate (Rage Art):
+   * vacuum implosion -> saturated tectonic sub-bass cannon -> triple shockwave noise blast ->
+   * shrapnel crackle & resonant rumble aftershocks.
+   */
+  public playUltimateExplosion(spiritId?: SpiritId, intensity = 1): void {
+    if (!this.canPlay('ult_explosion', 200)) return;
+    const ctx = this.ensureContext();
+    const out = this.out;
+    if (!ctx || !out) return;
+
+    this.duckBgm(1.5);
+    const now = ctx.currentTime;
+    const scale = Math.max(0.45, Math.min(1.25, intensity));
+
+    // 1. Brief vacuum suck-in before detonation
+    this.playFilteredNoise('bandpass', 3000, 180, 0.085, 0.25 * scale, 0, 2.8, false);
+    this.playTone('sine', 520, 48, 0.09, 0.24 * scale, 0, false);
+
+    // 2. Primary tectonic sub-bass detonation cannon (soft-clipped for massive punch)
+    const boomOsc = ctx.createOscillator();
+    boomOsc.type = 'triangle';
+    boomOsc.frequency.setValueAtTime(220, now + 0.05);
+    boomOsc.frequency.exponentialRampToValueAtTime(19, now + 0.95);
+    const boomGain = ctx.createGain();
+    boomGain.gain.setValueAtTime(0.0001, now + 0.05);
+    boomGain.gain.linearRampToValueAtTime(0.68 * scale, now + 0.062);
+    boomGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.02);
+    boomOsc.connect(boomGain);
+    if (this.saturationCurve) {
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = this.saturationCurve;
+      shaper.oversample = '2x';
+      boomGain.connect(shaper);
+      shaper.connect(out);
+      if (this.echoSend) shaper.connect(this.echoSend);
+    } else {
+      boomGain.connect(out);
+      if (this.echoSend) boomGain.connect(this.echoSend);
+    }
+    boomOsc.start(now + 0.05);
+    boomOsc.stop(now + 1.06);
+
+    // 3. Staggered explosive fireball / shockwave roar layers
+    this.playFilteredNoise('highpass', 5200, 820, 0.22, 0.36 * scale, 0.05, 1.2, true);
+    this.playFilteredNoise('bandpass', 2400, 220, 0.68, 0.42 * scale, 0.055, 0.85, true);
+    this.playFilteredNoise('lowpass', 3600, 68, 1.18, 0.48 * scale, 0.06, 0.68, true);
+
+    // 4. Secondary detonation shockwave echoes (creates cinematic stadium boom)
+    this.playTone('sine', 140, 22, 0.72, 0.42 * scale, 0.17, true);
+    this.playFilteredNoise('lowpass', 2200, 85, 0.88, 0.34 * scale, 0.18, 0.8, true);
+    this.playTone('sine', 110, 20, 0.8, 0.28 * scale, 0.34, true);
+    this.playFilteredNoise('bandpass', 1500, 120, 0.74, 0.2 * scale, 0.35, 1.1, true);
+
+    // 5. High-voltage plasma crack / spirit elemental shrapnel tail
+    this.playTone('square', 1120, 38, 0.13, 0.14 * scale, 0.05, true);
+    if (spiritId === 'guruh') {
+      this.playFilteredNoise('highpass', 5600, 1200, 0.3, 0.28 * scale, 0.1, 2.0, true);
+      this.playFilteredNoise('highpass', 4200, 900, 0.35, 0.2 * scale, 0.28, 1.6, true);
+    } else if (spiritId === 'bara') {
+      this.playFilteredNoise('lowpass', 1900, 72, 1.25, 0.44 * scale, 0.12, 0.75, true);
+    } else if (spiritId === 'bayang') {
+      this.playFilteredNoise('bandpass', 4800, 420, 0.26, 0.26 * scale, 0.12, 4.0, true);
+      this.playTone('sawtooth', 360, 64, 0.56, 0.14 * scale, 0.1, true, -24);
+    } else if (spiritId === 'benteng') {
+      this.playTone('triangle', 196, 190, 1.15, 0.18 * scale, 0.08, true);
+      this.playTone('sine', 293.66, 286, 1.0, 0.12 * scale, 0.11, true);
+    } else if (spiritId === 'panah') {
+      [1174.66, 1567.98, 2093, 2637.02].forEach((f, idx) => {
+        this.playTone('sine', f, f * 1.015, 0.55, 0.1 * scale, 0.07 + idx * 0.055, true);
+      });
+    }
+  }
+
   /** Distinct detonation sound for skill visual effect events */
   public playSkillExplosion(
     kind: SkillKind | 'basic' | 'tower_shot',

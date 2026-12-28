@@ -102,6 +102,7 @@ export interface FighterSimEntity {
   juggleCount: number;
   attackVariant: number;
   airComboStep: number;
+  aimY?: number;
   hitFlash: number;
   guardHealth: number; // 0..100 guard meter
 
@@ -221,6 +222,7 @@ export interface FightSnapshot {
   hitStopTimer: number;
   cameraZoom: number;
   cameraFocusSide: 'p1' | 'p2' | null;
+  soloFocusSide?: 'p1' | 'p2' | null;
   cinematicTimer: number;
   cinematicBanner: {
     side: 'p1' | 'p2';

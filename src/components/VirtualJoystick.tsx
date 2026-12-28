@@ -6,7 +6,7 @@ interface VirtualJoystickProps {
   disabled?: boolean;
 }
 
-const MAX_RADIUS = 38;
+const MAX_RADIUS = 50;
 
 export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
   onChange,
@@ -60,6 +60,9 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
     onChange(0, 0);
   };
 
+  const aimDist = Math.hypot(knob.x, knob.y);
+  const aimAngleDeg = (Math.atan2(knob.y, knob.x) * 180) / Math.PI;
+
   return (
     <div
       onPointerDown={handlePointerDown}
@@ -67,36 +70,46 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
       onPointerUp={handleRelease}
       onPointerCancel={handleRelease}
       style={{ touchAction: 'none' }}
-      className={`relative flex h-24 w-24 sm:h-28 sm:w-28 items-center justify-center rounded-full border-2 bg-[#090406]/55 backdrop-blur-[2px] select-none transition-colors ${
+      className={`relative flex h-32 w-32 sm:h-36 sm:w-36 items-center justify-center rounded-full border-2 bg-[#090406]/58 backdrop-blur-[2px] select-none transition-colors ${
         knob.active
-          ? 'border-red-500 shadow-[0_0_24px_rgba(239,68,68,0.45)]'
-          : 'border-red-800/80 shadow-[0_0_16px_rgba(0,0,0,0.7)]'
+          ? 'border-amber-400 shadow-[0_0_28px_rgba(251,191,36,0.48)]'
+          : 'border-red-700/85 shadow-[0_0_18px_rgba(0,0,0,0.75)]'
       }`}
-      aria-label="Joystick Pergerakan"
+      aria-label="Joystick Pergerakan dan Arah Serangan"
     >
       {/* Subtle Inner Ring */}
-      <div className="pointer-events-none absolute inset-3 rounded-full border border-red-900/60" />
+      <div className="pointer-events-none absolute inset-4 rounded-full border border-red-900/65" />
+
+      {/* Live Directional Aim Arc Indicator */}
+      {knob.active && aimDist > 8 && (
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{ transform: `rotate(${aimAngleDeg}deg)` }}
+        >
+          <span className="absolute right-0.5 top-1/2 h-0 w-0 -translate-y-1/2 border-y-[7px] border-l-[10px] border-y-transparent border-l-amber-300 drop-shadow-[0_0_8px_rgba(251,191,36,0.95)]" />
+        </div>
+      )}
 
       {/* Cardinal Direction Arrows */}
-      <span className="pointer-events-none absolute top-1.5 h-0 w-0 border-x-[4px] border-b-[5px] border-x-transparent border-b-red-500/75" />
-      <span className="pointer-events-none absolute bottom-1.5 h-0 w-0 border-x-[4px] border-t-[5px] border-x-transparent border-t-red-500/75" />
-      <span className="pointer-events-none absolute left-1.5 h-0 w-0 border-y-[4px] border-r-[5px] border-y-transparent border-r-red-500/75" />
-      <span className="pointer-events-none absolute right-1.5 h-0 w-0 border-y-[4px] border-l-[5px] border-y-transparent border-l-red-500/75" />
+      <span className="pointer-events-none absolute top-2 h-0 w-0 border-x-[5px] border-b-[6px] border-x-transparent border-b-red-500/75" />
+      <span className="pointer-events-none absolute bottom-2 h-0 w-0 border-x-[5px] border-t-[6px] border-x-transparent border-t-red-500/75" />
+      <span className="pointer-events-none absolute left-2 h-0 w-0 border-y-[5px] border-r-[6px] border-y-transparent border-r-red-500/75" />
+      <span className="pointer-events-none absolute right-2 h-0 w-0 border-y-[5px] border-l-[6px] border-y-transparent border-l-red-500/75" />
 
       {/* Draggable Analog Thumb Puck */}
       <div
-        className={`pointer-events-none flex h-11 w-11 sm:h-12 sm:w-12 items-center justify-center rounded-full border-2 transition-shadow ${
+        className={`pointer-events-none flex h-14 w-14 sm:h-[60px] sm:w-[60px] items-center justify-center rounded-full border-2 transition-shadow ${
           knob.active
-            ? 'border-red-300 bg-gradient-to-b from-red-500 to-red-900 shadow-[0_0_18px_rgba(239,68,68,0.85)]'
-            : 'border-red-600/85 bg-gradient-to-b from-zinc-800 to-[#140508] shadow-lg'
+            ? 'border-amber-200 bg-gradient-to-b from-amber-500 to-red-800 shadow-[0_0_22px_rgba(251,191,36,0.9)]'
+            : 'border-red-500/90 bg-gradient-to-b from-zinc-800 to-[#140508] shadow-lg'
         }`}
         style={{
           transform: `translate(${knob.x}px, ${knob.y}px)`,
         }}
       >
         <div
-          className={`h-3.5 w-3.5 rounded-full ${
-            knob.active ? 'bg-white/90' : 'bg-red-500/75'
+          className={`h-4 w-4 rounded-full ${
+            knob.active ? 'bg-white/95' : 'bg-red-500/80'
           }`}
         />
       </div>

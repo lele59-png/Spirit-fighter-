@@ -25,6 +25,8 @@ export interface UITranslations {
   modeClassicDesc: string;
   modeTraining: string;
   modeTrainingDesc: string;
+  modeBossTraining: string;
+  modeBossTrainingDesc: string;
   playOffline: string;
   playMultiplayer: string;
   coinsLabel: string;
@@ -126,6 +128,8 @@ export const TRANSLATIONS: Record<AppLanguage, UITranslations> = {
     modeClassicDesc: 'Lawan 1v1 pantas bersama Roh · Kumpul Syiling & Berlian',
     modeTraining: 'Dojo Latihan',
     modeTrainingDesc: 'Uji kombo Tumbuk/Tendang, Parry, Wall-Splat & Rage Art tanpa had',
+    modeBossTraining: 'Latihan Boss',
+    modeBossTrainingDesc: 'Uji kombo Roh Penjaga & Rage Art menentang Boss Mega berkuasa tinggi',
     playOffline: 'Lawan CPU (AI 1v1)',
     playMultiplayer: 'Mode Multiplayer (2P)',
     coinsLabel: 'Syiling',
@@ -225,6 +229,8 @@ export const TRANSLATIONS: Record<AppLanguage, UITranslations> = {
     modeClassicDesc: 'Fast 1v1 Spirit Duel · Earn Coins & Diamonds',
     modeTraining: 'Practice Dojo',
     modeTrainingDesc: 'Test Combos, Juggles, Parries & Rage Art infinitely',
+    modeBossTraining: 'Boss Training',
+    modeBossTrainingDesc: 'Test Guardian Spirit combos & Rage Art against a towering Mega Boss',
     playOffline: 'Versus CPU (AI 1v1)',
     playMultiplayer: 'Multiplayer Mode (2P)',
     coinsLabel: 'Coins',
@@ -324,6 +330,8 @@ export const TRANSLATIONS: Record<AppLanguage, UITranslations> = {
     modeClassicDesc: 'Tarung 1v1 cepat bersama Roh · Kumpulkan Coin & Diamond',
     modeTraining: 'Dojo Latihan',
     modeTrainingDesc: 'Latih Kombo, Juggle, Parry & Rage Art tanpa batas',
+    modeBossTraining: 'Latihan Boss',
+    modeBossTrainingDesc: 'Uji kombo Roh Penjaga & Rage Art melawan Boss Mega super kuat',
     playOffline: 'Lawan CPU (AI 1v1)',
     playMultiplayer: 'Mode Multiplayer (2P)',
     coinsLabel: 'Coin',
@@ -423,6 +431,8 @@ export const TRANSLATIONS: Record<AppLanguage, UITranslations> = {
     modeClassicDesc: '1v1 格闘バトル・コインとダイヤを獲得',
     modeTraining: 'プラクティス',
     modeTrainingDesc: 'コンボ・パリィ・レイジアーツ練習モード',
+    modeBossTraining: 'ボス練習',
+    modeBossTrainingDesc: '超強化メガボス相手に守護霊コンボとレイジアーツをテスト',
     playOffline: 'CPU対戦 (AI 1v1)',
     playMultiplayer: 'マルチプレイ (2P)',
     coinsLabel: 'コイン',

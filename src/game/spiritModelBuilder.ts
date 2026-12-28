@@ -61,56 +61,211 @@ export interface FighterRigOptions {
   powerScale?: number;
 }
 
-/**
- * Generates a continuous organic LatheGeometry from [radius, y] control points
- * with smooth SplineCurve interpolation.
- */
-function createSculptedLathe(
-  points: Array<[number, number]>,
-  radialSegs = 16,
-  curveSamples = 12,
-  scaleX = 1,
-  scaleZ = 1,
-): THREE.LatheGeometry {
-  const curve = new THREE.SplineCurve(
-    points.map(([r, y]) => new THREE.Vector2(Math.max(0.002, r), y)),
-  );
-  const sampled = curve.getPoints(curveSamples);
-  const geo = new THREE.LatheGeometry(sampled, radialSegs);
-  if (scaleX !== 1 || scaleZ !== 1) {
-    geo.scale(scaleX, 1, scaleZ);
-  }
-  geo.computeVertexNormals();
-  return geo;
+/** Shared cached geometries so disposal never frees reusable buffers across fighters & 5v5 teams */
+function markShared<T extends THREE.BufferGeometry>(g: T): T {
+  g.userData.shared = true;
+  return g;
 }
 
-/**
- * Creates a single continuous vertex-sculpted anatomical torso (pectoral fullness,
- * ribcage sweep, tapered waist, lat flare, sculpted back spine valley) — zero glued spheres!
- */
-function createSculptedTorsoGeo(
+/** Swept beveled ExtrudeGeometry blade / horn / feather / lightning spike */
+function createExtrudedBladeGeo(
+  length: number,
+  width: number,
+  curveOffset: number,
+  depth: number,
+): THREE.ExtrudeGeometry {
+  const s = new THREE.Shape();
+  s.moveTo(0, 0);
+  s.quadraticCurveTo(width * 0.92, length * 0.34, curveOffset, length);
+  s.quadraticCurveTo(-width * 0.32, length * 0.56, 0, 0);
+  const g = new THREE.ExtrudeGeometry(s, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: depth * 0.45,
+    bevelSize: depth * 0.38,
+    bevelSegments: 2,
+    curveSegments: 8,
+  });
+  g.center();
+  return g;
+}
+
+/** Sharp polygonal faceted armor shield / tasset / wing plate */
+function createArmorPlateGeo(
+  topW: number,
+  midW: number,
+  botW: number,
+  h: number,
+  depth: number,
+): THREE.ExtrudeGeometry {
+  const s = new THREE.Shape();
+  s.moveTo(0, h * 0.54);
+  s.lineTo(topW * 0.5, h * 0.36);
+  s.lineTo(midW * 0.5, -h * 0.08);
+  s.lineTo(botW * 0.5, -h * 0.44);
+  s.lineTo(0, -h * 0.54);
+  s.lineTo(-botW * 0.5, -h * 0.44);
+  s.lineTo(-midW * 0.5, -h * 0.08);
+  s.lineTo(-topW * 0.5, h * 0.36);
+  s.closePath();
+  const g = new THREE.ExtrudeGeometry(s, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: depth * 0.42,
+    bevelSize: depth * 0.3,
+    bevelSegments: 1,
+  });
+  g.center();
+  return g;
+}
+
+/** Sharp lightning bolt extruded silhouette (used on Guruh fighter & Raijin spirit) */
+function createLightningBoltGeo(height: number, width: number, depth: number): THREE.ExtrudeGeometry {
+  const s = new THREE.Shape();
+  s.moveTo(width * 0.15, height * 0.5);
+  s.lineTo(-width * 0.45, height * 0.04);
+  s.lineTo(width * 0.05, height * 0.04);
+  s.lineTo(-width * 0.25, -height * 0.5);
+  s.lineTo(width * 0.48, -height * 0.04);
+  s.lineTo(-width * 0.04, -height * 0.04);
+  s.closePath();
+  const g = new THREE.ExtrudeGeometry(s, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: depth * 0.35,
+    bevelSize: depth * 0.25,
+    bevelSegments: 1,
+  });
+  g.center();
+  return g;
+}
+
+/** Curved Crescent Scythe Blade for Bayang Shadow Reaper */
+function createScytheBladeGeo(span: number, thickness: number): THREE.ExtrudeGeometry {
+  const s = new THREE.Shape();
+  s.moveTo(0, 0);
+  s.quadraticCurveTo(span * 0.52, span * 0.38, span, -span * 0.22);
+  s.quadraticCurveTo(span * 0.54, span * 0.06, 0.06, -span * 0.12);
+  s.closePath();
+  const g = new THREE.ExtrudeGeometry(s, {
+    depth: thickness,
+    bevelEnabled: true,
+    bevelThickness: thickness * 0.45,
+    bevelSize: thickness * 0.32,
+    bevelSegments: 1,
+  });
+  g.center();
+  return g;
+}
+
+/** Faceted Dragon Wing Membrane for Bara Wyvern Spirit */
+function createDragonWingGeo(span: number, drop: number, depth: number): THREE.ExtrudeGeometry {
+  const s = new THREE.Shape();
+  s.moveTo(0, 0);
+  s.lineTo(span * 0.42, drop * 0.42);
+  s.lineTo(span * 0.96, drop * 0.26);
+  s.lineTo(span * 0.72, -drop * 0.16);
+  s.lineTo(span * 0.88, -drop * 0.46);
+  s.lineTo(span * 0.42, -drop * 0.28);
+  s.lineTo(span * 0.36, -drop * 0.62);
+  s.lineTo(0, -drop * 0.22);
+  s.closePath();
+  const g = new THREE.ExtrudeGeometry(s, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: depth * 0.4,
+    bevelSize: depth * 0.25,
+    bevelSegments: 1,
+  });
+  return g;
+}
+
+/** Faceted Chiseled Greatbow Limb for Panah Archer & Garuda Spirit */
+function createGreatbowGeo(radius: number, depth: number): THREE.ExtrudeGeometry {
+  const s = new THREE.Shape();
+  s.moveTo(0, radius);
+  s.lineTo(radius * 0.22, radius * 0.62);
+  s.lineTo(radius * 0.34, 0);
+  s.lineTo(radius * 0.22, -radius * 0.62);
+  s.lineTo(0, -radius);
+  s.lineTo(-radius * 0.08, -radius * 0.92);
+  s.lineTo(radius * 0.1, -radius * 0.56);
+  s.lineTo(radius * 0.2, 0);
+  s.lineTo(radius * 0.1, radius * 0.56);
+  s.lineTo(-radius * 0.08, radius * 0.92);
+  s.closePath();
+  const g = new THREE.ExtrudeGeometry(s, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: depth * 0.38,
+    bevelSize: depth * 0.26,
+    bevelSegments: 1,
+  });
+  g.center();
+  return g;
+}
+
+/** Faceted V-taper angular anatomical torso tailored per archetype (NOT a round balloon tube!) */
+function createFacetedTorsoGeo(
+  spiritId: SpiritId,
+  height: number,
+  radialSegs: number,
   scaleX: number,
   scaleZ: number,
-  height: number,
-  waistR: number,
-  chestR: number,
 ): THREE.BufferGeometry {
-  const geo = createSculptedLathe(
-    [
-      [waistR * 0.92, 0],
-      [waistR, height * 0.22],
-      [chestR * 0.88, height * 0.48],
-      [chestR * 1.04, height * 0.72],
-      [chestR * 0.96, height * 0.88],
-      [waistR * 0.62, height],
+  const shapeProfile: Record<SpiritId, Array<[number, number]>> = {
+    // Lean athletic V-taper martial artist
+    guruh: [
+      [0.21, 0],
+      [0.22, height * 0.24],
+      [0.31, height * 0.52],
+      [0.37, height * 0.78],
+      [0.34, height * 0.92],
+      [0.16, height],
     ],
-    22,
-    14,
-    scaleX,
-    scaleZ,
-  );
+    // Sleek razor-thin ninja silhouette
+    bayang: [
+      [0.18, 0],
+      [0.19, height * 0.26],
+      [0.25, height * 0.56],
+      [0.31, height * 0.8],
+      [0.29, height * 0.94],
+      [0.14, height],
+    ],
+    // Broad regal volcanic warlord
+    bara: [
+      [0.22, 0],
+      [0.26, height * 0.22],
+      [0.35, height * 0.54],
+      [0.42, height * 0.78],
+      [0.37, height * 0.94],
+      [0.19, height],
+    ],
+    // Massive hexagonal fortress juggernaut
+    benteng: [
+      [0.28, 0],
+      [0.33, height * 0.24],
+      [0.42, height * 0.54],
+      [0.48, height * 0.8],
+      [0.44, height * 0.95],
+      [0.24, height],
+    ],
+    // Tall graceful tapered archer silhouette
+    panah: [
+      [0.19, 0],
+      [0.18, height * 0.28],
+      [0.26, height * 0.56],
+      [0.33, height * 0.79],
+      [0.3, height * 0.93],
+      [0.14, height],
+    ],
+  };
 
-  // Align Lathe u=0.5 cleanly to front (+Z) and sculpt pectorals, abs, & back curve into vertices
+  const pts = shapeProfile[spiritId].map(([r, y]) => new THREE.Vector2(r, y));
+  // Lower segment count (8–10) + sculpted ridges gives crisp hard-surface superhero planes instead of mushy round tubes!
+  const geo = new THREE.LatheGeometry(pts, radialSegs);
+  geo.scale(scaleX, 1, scaleZ);
+
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const uv = geo.attributes.uv as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
@@ -118,36 +273,25 @@ function createSculptedTorsoGeo(
     const y = pos.getY(i);
     let z = pos.getZ(i);
     const yn = y / Math.max(0.01, height);
-    const frontFactor = z > 0 ? z / Math.max(0.01, chestR * scaleZ) : 0;
 
-    if (frontFactor > 0.1) {
-      // Sculpt natural pectoral swell (upper chest)
-      const pecY = Math.exp(-Math.pow((yn - 0.72) / 0.16, 2));
-      const pecX = Math.exp(-Math.pow((Math.abs(x) - chestR * scaleX * 0.44) / (chestR * scaleX * 0.42), 2));
-      z += pecY * pecX * 0.068 * scaleZ;
-
-      // Subtle sternum groove between pectorals
-      const sternum = Math.exp(-Math.pow(x / (chestR * scaleX * 0.14), 2));
-      z -= pecY * sternum * 0.025 * scaleZ;
-
-      // Natural abdominal taper & fullness
-      const abY = Math.exp(-Math.pow((yn - 0.34) / 0.2, 2));
-      const abX = Math.exp(-Math.pow(x / (waistR * scaleX * 0.62), 2));
-      z += abY * abX * 0.028 * scaleZ;
-    } else if (z < 0) {
-      // Subtle sculpted shoulder blades & spine valley on back
-      const bladeY = Math.exp(-Math.pow((yn - 0.72) / 0.18, 2));
-      const spine = Math.exp(-Math.pow(x / (chestR * scaleX * 0.16), 2));
-      z += bladeY * spine * 0.022 * scaleZ;
+    // Chiseled chest ridge & angular back keel
+    if (z > 0.05 && yn > 0.45 && yn < 0.88) {
+      const chestBulge = Math.sin(((yn - 0.45) / 0.43) * Math.PI);
+      const centerRidge = Math.max(0, 1 - Math.abs(x) / 0.24);
+      z += chestBulge * (0.045 + centerRidge * 0.04) * scaleZ;
+    } else if (z < -0.05 && yn > 0.5 && yn < 0.9) {
+      const keel = Math.max(0, 1 - Math.abs(x) / 0.2);
+      z -= keel * 0.04 * scaleZ;
     }
 
-    // Subtle heroic clavicle / deltoid slope widening
-    if (yn > 0.62 && yn < 0.88) {
-      x *= 1 + Math.sin(((yn - 0.62) / 0.26) * Math.PI) * 0.07;
+    // Sharpen waist taper
+    if (yn > 0.14 && yn < 0.34) {
+      const t = Math.sin(((yn - 0.14) / 0.2) * Math.PI);
+      x *= 1 - t * 0.1;
+      z *= 1 - t * 0.08;
     }
 
     pos.setXYZ(i, x, y, z);
-    // Remap UV so front (+Z) sits squarely at u=0.5 for crisp chest emblems & lapels
     const angle = Math.atan2(x, z);
     uv.setX(i, 0.5 + angle / (Math.PI * 2));
   }
@@ -155,183 +299,288 @@ function createSculptedTorsoGeo(
   return geo;
 }
 
-/**
- * Single continuous vertex-sculpted humanoid head mapped so the painted face texture
- * (nose, lips, glowing eyes, brows, cheekbones) sits accurately across +Z front.
- */
-function createSculptedHeadGeo(radius: number): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(radius, 22, 18);
+/** Chiseled angular limb segment (hexagonal/octagonal tapered muscle or greave — zero balloon capsules!) */
+function createFacetedLimbGeo(
+  topR: number,
+  midR: number,
+  botR: number,
+  length: number,
+  segs = 8,
+  scaleX = 1,
+  scaleZ = 1,
+): THREE.BufferGeometry {
+  const geo = new THREE.LatheGeometry(
+    [
+      new THREE.Vector2(Math.max(0.004, botR), -length),
+      new THREE.Vector2(midR, -length * 0.42),
+      new THREE.Vector2(topR, 0.02),
+    ],
+    segs,
+  );
+  geo.scale(scaleX, 1, scaleZ);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Chiseled angular fighter head (NOT a round sphere!) with sharp jawline, nose bridge, and crisp front UVs */
+function createChiseledHeadGeo(radius: number, spiritId: SpiritId): THREE.BufferGeometry {
+  const geo = new THREE.IcosahedronGeometry(radius, 2);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const uv = geo.attributes.uv as THREE.BufferAttribute;
 
+  const jawSharp = spiritId === 'bayang' || spiritId === 'panah' ? 0.42 : spiritId === 'benteng' ? 0.24 : 0.36;
+  const widthScale = spiritId === 'benteng' ? 0.94 : spiritId === 'bayang' || spiritId === 'panah' ? 0.8 : 0.86;
+
   for (let i = 0; i < pos.count; i++) {
     let x = pos.getX(i);
     let y = pos.getY(i);
     let z = pos.getZ(i);
 
-    const yn = y / radius; // -1 chin .. +1 crown
+    const yn = y / radius;
     const zn = z / radius;
     const xn = x / radius;
 
-    // Human ovoid proportions
-    x *= 0.86;
-    y *= 1.09;
-    z *= 0.96;
+    x *= widthScale;
+    y *= 1.1;
+    z *= 0.98;
 
-    // Taper lower jaw into chiseled anime/Tekken chin (zero balloon sphere!)
-    if (yn < 0.05) {
-      const jawT = Math.min(1, (0.05 - yn) / 1.05);
-      x *= 1 - jawT * 0.34;
+    // Sharp V-jaw / chin taper
+    if (yn < 0.1) {
+      const jawT = Math.min(1, (0.1 - yn) / 1.1);
+      x *= 1 - jawT * jawSharp;
       if (zn > 0) {
-        z += Math.pow(jawT, 1.3) * (1 - Math.abs(xn)) * radius * 0.14;
+        z += Math.pow(jawT, 1.4) * (1 - Math.abs(xn)) * radius * 0.18;
       } else {
-        // Tuck underside of skull smoothly into neck
-        z *= 1 - jawT * 0.28;
+        z *= 1 - jawT * 0.35;
       }
     }
-
-    // Push out subtle brow ridge & nose bridge directly inside head vertices
+    // Slight angular brow shelf & sculpted nose ridge
     if (zn > 0.25) {
-      const noseH = Math.exp(-Math.pow((yn - -0.08) / 0.24, 2));
-      const noseW = Math.exp(-Math.pow(xn / 0.2, 2));
-      z += noseH * noseW * radius * 0.2;
-
-      const browH = Math.exp(-Math.pow((yn - 0.24) / 0.11, 2));
-      const browW = Math.exp(-Math.pow(xn / 0.56, 2));
-      z += browH * browW * radius * 0.08;
-
-      // Subtle cheekbone contour
-      const cheekH = Math.exp(-Math.pow((yn - -0.1) / 0.18, 2));
-      const cheekW = Math.exp(-Math.pow((Math.abs(xn) - 0.48) / 0.22, 2));
-      z += cheekH * cheekW * radius * 0.05;
+      const brow = Math.exp(-Math.pow((yn - 0.22) / 0.1, 2));
+      z += brow * radius * 0.12;
+      const nose = Math.exp(-Math.pow((yn + 0.08) / 0.22, 2)) * Math.exp(-Math.pow(xn / 0.16, 2));
+      z += nose * radius * 0.22;
     }
 
     pos.setXYZ(i, x, y, z);
-
-    // Front planar UV projection for crisp face painting across front hemisphere
     const angle = Math.atan2(x, Math.max(0.0001, z));
-    const u = THREE.MathUtils.clamp(0.5 + (angle / Math.PI) * 0.85, 0.02, 0.98);
-    const v = THREE.MathUtils.clamp(0.5 + (yn * 0.48), 0.02, 0.98);
-    uv.setXY(i, u, v);
+    uv.setXY(
+      i,
+      THREE.MathUtils.clamp(0.5 + (angle / Math.PI) * 0.85, 0.02, 0.98),
+      THREE.MathUtils.clamp(0.5 + yn * 0.48, 0.02, 0.98),
+    );
   }
   geo.computeVertexNormals();
   return geo;
 }
 
-/** Swept beveled ExtrudeGeometry wing feather / blade for armored Spirits & weapons */
-function createExtrudedBladeGeo(length: number, width: number, curveOffset: number, depth: number): THREE.ExtrudeGeometry {
+/** Elongated faceted Dragon Head for Bara Volcanic Wyvern Spirit */
+function createDragonHeadGeo(scale = 1): THREE.BufferGeometry {
   const s = new THREE.Shape();
-  s.moveTo(0, 0);
-  s.quadraticCurveTo(width * 0.9, length * 0.35, curveOffset, length);
-  s.quadraticCurveTo(-width * 0.35, length * 0.55, 0, 0);
-  const g = new THREE.ExtrudeGeometry(s, {
-    depth,
-    bevelEnabled: true,
-    bevelThickness: depth * 0.45,
-    bevelSize: depth * 0.4,
-    bevelSegments: 2,
-    curveSegments: 10,
-  });
-  g.center();
-  return g;
-}
-
-/** Beveled curved armor plate (gauntlet / shield / pauldron trim) */
-function createArmorShieldGeo(w: number, h: number, depth: number): THREE.ExtrudeGeometry {
-  const s = new THREE.Shape();
-  s.moveTo(0, h * 0.5);
-  s.lineTo(w * 0.5, h * 0.22);
-  s.quadraticCurveTo(w * 0.46, -h * 0.25, 0, -h * 0.5);
-  s.quadraticCurveTo(-w * 0.46, -h * 0.25, -w * 0.5, h * 0.22);
+  s.moveTo(-0.34 * scale, 0.24 * scale);
+  s.lineTo(0.46 * scale, 0.16 * scale);
+  s.lineTo(0.84 * scale, -0.02 * scale); // Snout tip
+  s.lineTo(0.48 * scale, -0.18 * scale);
+  s.lineTo(-0.28 * scale, -0.22 * scale);
+  s.lineTo(-0.44 * scale, 0.04 * scale);
   s.closePath();
   const g = new THREE.ExtrudeGeometry(s, {
-    depth,
+    depth: 0.46 * scale,
     bevelEnabled: true,
-    bevelThickness: depth * 0.38,
-    bevelSize: depth * 0.32,
+    bevelThickness: 0.08 * scale,
+    bevelSize: 0.05 * scale,
     bevelSegments: 2,
   });
   g.center();
+  // Rotate so snout faces +Z (front)
+  g.rotateY(-Math.PI / 2);
+  g.computeVertexNormals();
   return g;
 }
 
-/** Curved flowing hair silhouette cap (cohesive anime warrior mane instead of spiky cones) */
-function createFlowingHairGeo(radius: number, spiritId: SpiritId): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(radius * 1.08, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.62);
-  const pos = geo.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < pos.count; i++) {
-    let x = pos.getX(i);
-    let y = pos.getY(i);
-    let z = pos.getZ(i);
-    const angle = Math.atan2(x, z);
-    const edge = Math.min(1, Math.max(0, 1 - y / radius));
+// Shared cached geometries
+const _shieldPlateGeo = markShared(createArmorPlateGeo(0.76, 0.9, 0.62, 1.18, 0.08));
+const _bastionPauldronGeo = markShared(createArmorPlateGeo(0.68, 0.78, 0.48, 0.66, 0.14));
+const _chestCrestGeo = markShared(createArmorPlateGeo(0.46, 0.56, 0.3, 0.52, 0.06));
+const _tassetPlateGeo = markShared(createArmorPlateGeo(0.24, 0.32, 0.18, 0.46, 0.035));
+const _orbitPlateGeo = markShared(createArmorPlateGeo(0.24, 0.32, 0.16, 0.62, 0.04));
+const _wingBladeLargeGeo = markShared(createExtrudedBladeGeo(1.88, 0.34, 0.44, 0.042));
+const _wingBladeMedGeo = markShared(createExtrudedBladeGeo(1.42, 0.28, 0.34, 0.036));
+const _kerisBladeGeo = markShared(createExtrudedBladeGeo(0.84, 0.11, 0.14, 0.025));
+const _standBladeGeo = markShared(createExtrudedBladeGeo(1.44, 0.2, 0.24, 0.04));
+const _lightningBoltGeo = markShared(createLightningBoltGeo(0.88, 0.38, 0.045));
+const _scytheBladeGeo = markShared(createScytheBladeGeo(1.65, 0.05));
+const _dragonWingGeo = markShared(createDragonWingGeo(1.85, 1.45, 0.042));
+const _greatbowGeo = markShared(createGreatbowGeo(0.72, 0.048));
+const _dragonHeadGeo = markShared(createDragonHeadGeo(1.0));
+const _spikeLockGeo = markShared(createExtrudedBladeGeo(0.36, 0.11, 0.09, 0.035));
 
-    // Sculpt flowing swept locks around hairline & back
-    const wave =
-      spiritId === 'guruh' || spiritId === 'bara'
-        ? Math.sin(angle * 7) * 0.08 + Math.max(0, -z / radius) * 0.42
-        : spiritId === 'panah'
-          ? Math.cos(angle * 5) * 0.06 + Math.max(0, -z / radius) * 0.55
-          : Math.sin(angle * 6) * 0.07 + Math.max(0, -z / radius) * 0.28;
+const _fighterHeadGeoCache = new Map<SpiritId, THREE.BufferGeometry>();
+const _standHeadGeoCache = new Map<SpiritId, THREE.BufferGeometry>();
+const _hoodGeo = markShared(createArmorPlateGeo(0.32, 0.44, 0.34, 0.38, 0.34));
+const _maskGeo = markShared(createArmorPlateGeo(0.28, 0.3, 0.16, 0.18, 0.08));
+const _crownPlateGeo = markShared(createArmorPlateGeo(0.42, 0.38, 0.3, 0.18, 0.07));
+const _reaperFaceGeo = markShared(createArmorPlateGeo(0.32, 0.36, 0.12, 0.46, 0.08));
 
-    x *= 0.92 + edge * 0.08;
-    y *= 1.05;
-    z *= 1.02 + edge * wave;
-    if (z < -radius * 0.2) {
-      y -= edge * (spiritId === 'panah' ? 0.16 : 0.08);
-    }
-    pos.setXYZ(i, x, y, z);
+function getFighterHeadGeo(spiritId: SpiritId): THREE.BufferGeometry {
+  let g = _fighterHeadGeoCache.get(spiritId);
+  if (!g) {
+    g = markShared(createChiseledHeadGeo(0.22, spiritId));
+    _fighterHeadGeoCache.set(spiritId, g);
   }
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/** Shared cached anatomical geometries to cut creation cost & boost FPS across 5v5 fights */
-function markShared<T extends THREE.BufferGeometry>(g: T): T {
-  g.userData.shared = true;
   return g;
 }
 
-const _fighterHeadGeo = markShared(createSculptedHeadGeo(0.22));
-const _standHeadGeo = markShared(createSculptedHeadGeo(0.32));
-const _wingBladeLargeGeo = markShared(createExtrudedBladeGeo(1.75, 0.36, 0.42, 0.045));
-const _wingBladeMedGeo = markShared(createExtrudedBladeGeo(1.38, 0.3, 0.32, 0.04));
-const _shieldPlateGeo = markShared(createArmorShieldGeo(0.88, 1.15, 0.08));
-const _chestCrestGeo = markShared(createArmorShieldGeo(0.46, 0.48, 0.06));
-const _orbitPlateGeo = markShared(createArmorShieldGeo(0.28, 0.62, 0.04));
-const _kerisBladeGeo = markShared(createExtrudedBladeGeo(0.76, 0.1, 0.12, 0.025));
-const _standBladeGeo = markShared(createExtrudedBladeGeo(1.32, 0.18, 0.22, 0.04));
-const _bowArcGeo = markShared(new THREE.TorusGeometry(0.48, 0.028, 8, 22, Math.PI));
+function getStandHeadGeo(spiritId: SpiritId): THREE.BufferGeometry {
+  let g = _standHeadGeoCache.get(spiritId);
+  if (!g) {
+    g = markShared(createChiseledHeadGeo(spiritId === 'guruh' ? 0.34 : 0.32, spiritId));
+    _standHeadGeoCache.set(spiritId, g);
+  }
+  return g;
+}
 
-/** Compact anatomical wrapped combat fist (1–2 smooth meshes instead of 10 tiny capsules!) */
-function buildCombatFist(mat: THREE.Material, cuffMat: THREE.Material, scale = 1): THREE.Group {
+/** Faceted armored gauntlet fist (angular knuckles, zero round ball!) */
+function buildAngularGauntletFist(mat: THREE.Material, cuffMat: THREE.Material, scale = 1): THREE.Group {
   const g = new THREE.Group();
   g.scale.setScalar(scale);
-  const fistGeo = new THREE.SphereGeometry(0.088, 12, 10);
-  fistGeo.scale(0.86, 1.05, 0.92);
-  const fist = new THREE.Mesh(fistGeo, mat);
-  fist.position.set(0, -0.055, 0.01);
-  const knuckleRidge = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.04, 0.065), cuffMat);
-  knuckleRidge.position.set(0, -0.095, 0.032);
-  g.add(fist, knuckleRidge);
+  const core = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.14), mat);
+  core.position.set(0, -0.055, 0.01);
+  const knuckle = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.045, 0.07), cuffMat);
+  knuckle.position.set(0, -0.095, 0.05);
+  const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.095, 0.07, 6), cuffMat);
+  cuff.position.set(0, 0.015, 0);
+  g.add(core, knuckle, cuff);
   return g;
 }
 
-/** Smooth anatomical combat boot */
-function buildCombatBoot(bootMat: THREE.Material, soleMat: THREE.Material): THREE.Group {
+/** Angular armored combat boot with chiseled toe guard */
+function buildAngularCombatBoot(bootMat: THREE.Material, soleMat: THREE.Material, trimMat: THREE.Material, scale = 1): THREE.Group {
   const g = new THREE.Group();
-  const upperGeo = new THREE.CapsuleGeometry(0.086, 0.19, 6, 12);
-  upperGeo.scale(0.95, 0.72, 1.0);
-  const upper = new THREE.Mesh(upperGeo, bootMat);
-  upper.rotation.x = Math.PI / 2 + 0.06;
-  upper.position.set(0, -0.032, 0.082);
+  g.scale.setScalar(scale);
+  const upper = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.11, 0.28), bootMat);
+  upper.position.set(0, -0.03, 0.068);
+  const toe = new THREE.Mesh(new THREE.ConeGeometry(0.105, 0.14, 4), trimMat);
+  toe.rotation.x = Math.PI / 2;
+  toe.rotation.z = Math.PI / 4;
+  toe.position.set(0, -0.035, 0.24);
+  const sole = new THREE.Mesh(new THREE.BoxGeometry(0.175, 0.042, 0.34), soleMat);
+  sole.position.set(0, -0.082, 0.082);
+  g.add(upper, toe, sole);
+  return g;
+}
 
-  const soleGeo = new THREE.CapsuleGeometry(0.092, 0.21, 5, 10);
-  soleGeo.scale(1.0, 0.34, 1.0);
-  const sole = new THREE.Mesh(soleGeo, soleMat);
-  sole.rotation.x = Math.PI / 2;
-  sole.position.set(0, -0.072, 0.08);
-  g.add(upper, sole);
+/** Build distinct headgear/hair per fighter archetype so every character silhouette reads instantly */
+function buildFighterHeadgear(
+  spiritId: SpiritId,
+  hairMat: THREE.Material,
+  trimMat: THREE.Material,
+  glowMat: THREE.Material,
+  isChallenger: boolean,
+): THREE.Group {
+  const g = new THREE.Group();
+
+  if (spiritId === 'guruh') {
+    // Swept jagged lightning-spike warrior mane + glowing brow band
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.21, 0.055, 8), trimMat);
+    band.position.set(0, 0.37, 0.01);
+    band.scale.set(0.92, 1, 1.02);
+    g.add(band);
+    const spikes: Array<[number, number, number, number, number, number, number]> = [
+      [0, 0.56, -0.05, -0.5, 0, 0, 1.25],
+      [-0.12, 0.52, -0.06, -0.58, -0.35, 0.42, 1.08],
+      [0.12, 0.52, -0.06, -0.58, 0.35, -0.42, 1.08],
+      [-0.18, 0.44, -0.09, -0.7, -0.45, 0.72, 0.94],
+      [0.18, 0.44, -0.09, -0.7, 0.45, -0.72, 0.94],
+      [0, 0.45, -0.2, -1.05, 0, 0, 1.2],
+    ];
+    spikes.forEach(([px, py, pz, rx, ry, rz, sc]) => {
+      const m = new THREE.Mesh(_spikeLockGeo, hairMat);
+      m.position.set(px, py, pz);
+      m.rotation.set(rx, ry, rz);
+      m.scale.setScalar(sc);
+      g.add(m);
+    });
+  } else if (spiritId === 'bayang') {
+    // Sharp angular shinobi hood + fox-blade ear fins + glowing half-mask
+    const hood = new THREE.Mesh(_hoodGeo, hairMat);
+    hood.position.set(0, 0.34, -0.04);
+    g.add(hood);
+    const mask = new THREE.Mesh(_maskGeo, trimMat);
+    mask.position.set(0, 0.19, 0.21);
+    g.add(mask);
+    [-1, 1].forEach((side) => {
+      const earFin = new THREE.Mesh(_spikeLockGeo, trimMat);
+      earFin.position.set(side * 0.19, 0.52, -0.02);
+      earFin.rotation.set(-0.32, side * 0.25, -side * 0.48);
+      earFin.scale.set(0.95, 1.25, 0.9);
+      g.add(earFin);
+    });
+  } else if (spiritId === 'bara') {
+    // Regal volcanic warlord crown + flared swept flame-mane
+    const crownPlate = new THREE.Mesh(_crownPlateGeo, trimMat);
+    crownPlate.position.set(0, 0.42, 0.16);
+    crownPlate.rotation.x = -0.22;
+    g.add(crownPlate);
+    const centerCrest = new THREE.Mesh(_spikeLockGeo, glowMat);
+    centerCrest.position.set(0, 0.61, 0.14);
+    centerCrest.scale.set(1.2, 1.35, 1.0);
+    g.add(centerCrest);
+    [-1, 1].forEach((side) => {
+      const horn = new THREE.Mesh(_kerisBladeGeo, trimMat);
+      horn.scale.set(0.46, 0.48, 0.72);
+      horn.position.set(side * 0.22, 0.56, 0.1);
+      horn.rotation.set(-0.18, side * 0.32, -side * 0.62);
+      g.add(horn);
+
+      const mane = new THREE.Mesh(_spikeLockGeo, hairMat);
+      mane.position.set(side * 0.16, 0.38, -0.18);
+      mane.rotation.set(-1.15, side * 0.3, -side * 0.35);
+      mane.scale.set(1.25, 1.45, 1.0);
+      g.add(mane);
+    });
+  } else if (spiritId === 'benteng') {
+    // Heavy angular knight great-helm with glowing T-visor slit + fortress battlement crest
+    const helm = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.27, 0.42, 6), trimMat);
+    helm.position.set(0, 0.31, 0.02);
+    helm.scale.set(0.95, 1, 1.08);
+    g.add(helm);
+    const visorH = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.045, 0.08), glowMat);
+    visorH.position.set(0, 0.32, 0.24);
+    const visorV = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.18, 0.08), glowMat);
+    visorV.position.set(0, 0.25, 0.24);
+    const crest = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.26, 0.48), glowMat);
+    crest.position.set(0, 0.55, -0.02);
+    g.add(visorH, visorV, crest);
+  } else {
+    // Panah: sleek winged valkyrie circlet + long high-swept archer ponytail plume
+    const circlet = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.2, 0.05, 6), trimMat);
+    circlet.position.set(0, 0.39, 0.01);
+    g.add(circlet);
+    [-1, 1].forEach((side) => {
+      const wingFin = new THREE.Mesh(_spikeLockGeo, glowMat);
+      wingFin.position.set(side * 0.22, 0.44, -0.04);
+      wingFin.rotation.set(-0.48, side * 0.5, -side * 0.72);
+      wingFin.scale.set(0.85, 1.15, 0.7);
+      g.add(wingFin);
+    });
+    const plume = new THREE.Mesh(createExtrudedBladeGeo(0.76, 0.18, 0.18, 0.032), hairMat);
+    plume.position.set(0, 0.34, -0.34);
+    plume.rotation.x = -0.85;
+    g.add(plume);
+  }
+
+  // Extra jagged challenger crown horns
+  if (isChallenger && spiritId !== 'benteng' && spiritId !== 'bara') {
+    [-1, 1].forEach((side) => {
+      const horn = new THREE.Mesh(_spikeLockGeo, trimMat);
+      horn.scale.set(0.55, 0.72, 0.7);
+      horn.position.set(side * 0.17, 0.52, 0.12);
+      horn.rotation.set(0.28, side * 0.18, -side * 0.56);
+      g.add(horn);
+    });
+  }
+
   return g;
 }
 
@@ -349,215 +598,229 @@ export function buildArticulatedFighterRig(
   const bodyPivot = new THREE.Group();
   group.add(bodyPivot);
 
-  // Cached procedural PBR textures (painted face, woven cloth suit, hair strands)
   const suitTex = getFighterSuitTextures(primaryHex, trimHex, isChallenger);
   const faceTex = getHumanFaceTexture(isChallenger, spiritId, powerScale);
-  const hairHex = team === 'blue' ? '#172235' : '#310a15';
+  const hairHex = team === 'blue' ? '#142033' : '#2d0b18';
   const hairTex = getHairTexture(hairHex);
 
   const bodyMat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
     map: suitTex.map,
     bumpMap: suitTex.bumpMap,
-    bumpScale: 0.032,
-    roughness: 0.62,
-    metalness: 0.18,
+    bumpScale: 0.034,
+    roughness: 0.64,
+    metalness: spiritId === 'benteng' ? 0.58 : 0.18,
   });
   const darkUnderMat = new THREE.MeshStandardMaterial({
-    color: '#131520',
-    roughness: 0.76,
+    color: '#11141e',
+    roughness: 0.78,
     metalness: 0.12,
   });
   const trimMat = new THREE.MeshStandardMaterial({
     color: trimHex,
-    roughness: 0.26,
-    metalness: 0.84,
+    roughness: 0.22,
+    metalness: 0.86,
     emissive: trimHex,
-    emissiveIntensity: 0.24,
+    emissiveIntensity: 0.26,
+  });
+  const glowMat = new THREE.MeshStandardMaterial({
+    color: trimHex,
+    roughness: 0.16,
+    metalness: 0.45,
+    emissive: trimHex,
+    emissiveIntensity: 1.25,
   });
   const skinMat = new THREE.MeshStandardMaterial({
     color: isChallenger && powerScale >= 1.35 ? '#c48f74' : '#e6b797',
-    roughness: 0.54,
+    roughness: 0.52,
     metalness: 0.03,
   });
   const faceMat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
     map: faceTex,
-    roughness: 0.52,
+    roughness: 0.5,
     metalness: 0.03,
   });
   const hairMat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
     map: hairTex,
-    roughness: 0.44,
-    metalness: 0.16,
+    roughness: 0.42,
+    metalness: 0.2,
   });
   const soleMat = new THREE.MeshStandardMaterial({
-    color: '#09090e',
-    roughness: 0.9,
+    color: '#08090d',
+    roughness: 0.92,
     metalness: 0.08,
   });
 
-  const buildScale =
-    spiritId === 'benteng' ? 1.15 : spiritId === 'guruh' ? 1.04 : spiritId === 'bayang' ? 0.94 : 1.0;
-  const shoulderSpan = 0.37 * buildScale;
+  // Distinct silhouette body proportions per archetype
+  const buildX =
+    spiritId === 'benteng' ? 1.24 : spiritId === 'bara' ? 1.12 : spiritId === 'guruh' ? 1.04 : spiritId === 'panah' ? 0.92 : 0.9;
+  const buildZ = spiritId === 'benteng' ? 1.18 : 1.0;
+  const shoulderSpan = (spiritId === 'benteng' ? 0.48 : spiritId === 'bara' ? 0.43 : spiritId === 'bayang' ? 0.34 : 0.38);
 
-  // 1. Sculpted Seamless Legs
-  const thighGeo = createSculptedLathe(
-    [
-      [0.095, -0.44],
-      [0.12, -0.3],
-      [0.152, -0.15],
-      [0.142, 0.02],
-    ],
-    14,
-    10,
-    0.94 * buildScale,
-    1.04 * buildScale,
-  );
-  const shinGeo = createSculptedLathe(
-    [
-      [0.068, -0.43],
-      [0.088, -0.3],
-      [0.118, -0.15],
-      [0.094, 0.02],
-    ],
-    14,
-    10,
-    0.92 * buildScale,
-    1.08 * buildScale,
-  );
+  // 1. Sculpted Faceted Legs (exact kinematic lengths: hipY=0.94, thigh=0.43, shinBoot=0.51)
+  const thighGeo = createFacetedLimbGeo(0.148 * buildX, 0.16 * buildX, 0.098 * buildX, 0.44, 7, 0.94, 1.06);
+  const shinGeo = createFacetedLimbGeo(0.098 * buildX, 0.125 * buildX, 0.072 * buildX, 0.43, 7, 0.94, 1.12);
 
   const buildLeg = (side: -1 | 1) => {
     const legPivot = new THREE.Group();
-    legPivot.position.set(side * 0.16 * buildScale, 0.94, 0);
+    legPivot.position.set(side * 0.17 * Math.max(0.96, buildX * 0.92), 0.94, 0);
     const thigh = new THREE.Mesh(thighGeo, bodyMat);
     thigh.castShadow = true;
 
     const shinPivot = new THREE.Group();
     shinPivot.position.set(0, -0.43, 0);
-    const shin = new THREE.Mesh(shinGeo, darkUnderMat);
+    const shin = new THREE.Mesh(shinGeo, spiritId === 'benteng' ? trimMat : darkUnderMat);
     shin.castShadow = true;
-    const boot = buildCombatBoot(bodyMat, soleMat);
-    boot.position.set(0, -0.4, 0);
-    shinPivot.add(shin, boot);
+
+    // Sharp beveled knee guard
+    const knee = new THREE.Mesh(createArmorPlateGeo(0.12, 0.14, 0.08, 0.16, 0.045), trimMat);
+    knee.position.set(0, -0.02, 0.11 * buildZ);
+
+    const boot = buildAngularCombatBoot(bodyMat, soleMat, trimMat, spiritId === 'benteng' ? 1.12 : 1.0);
+    boot.position.set(0, -0.41, 0);
+    shinPivot.add(shin, knee, boot);
     legPivot.add(thigh, shinPivot);
     return { legPivot, shinPivot };
   };
   const legL = buildLeg(-1);
   const legR = buildLeg(1);
 
-  // 2. Sculpted Pelvis & Contoured Belt
+  // 2. Angular Armored Pelvis & Layered Tasset Waist Flaps
   const pelvis = new THREE.Mesh(
-    createSculptedLathe(
-      [
-        [0.23, -0.12],
-        [0.285, 0.0],
-        [0.255, 0.1],
-      ],
-      16,
-      8,
-      1.04 * buildScale,
-      0.74,
-    ),
+    createFacetedLimbGeo(0.28 * buildX, 0.29 * buildX, 0.22 * buildX, 0.22, 6, 1.04, 0.78),
     darkUnderMat,
   );
-  pelvis.position.set(0, 0.94, 0);
+  pelvis.position.set(0, 1.04, 0);
 
-  const belt = new THREE.Mesh(
-    new THREE.TorusGeometry(0.27 * buildScale, 0.04, 8, 18),
-    trimMat,
-  );
-  belt.rotation.x = Math.PI / 2;
-  belt.scale.set(1.06, 0.76, 1.0);
-  belt.position.set(0, 1.0, 0);
+  const beltBuckle = new THREE.Mesh(createArmorPlateGeo(0.24, 0.26, 0.14, 0.14, 0.05), trimMat);
+  beltBuckle.position.set(0, 1.0, 0.21 * buildZ);
 
-  // 3. Single Continuous Vertex-Sculpted Human Torso (textured lapels, chest & abs — ZERO glued spheres!)
+  [-1, 1].forEach((side) => {
+    const tasset = new THREE.Mesh(
+      _tassetPlateGeo,
+      spiritId === 'benteng' || spiritId === 'bara' ? trimMat : bodyMat,
+    );
+    tasset.scale.set(
+      spiritId === 'benteng' ? 1.25 : 1.0,
+      spiritId === 'bara' || spiritId === 'panah' ? 1.25 : 0.92,
+      1.0,
+    );
+    tasset.position.set(side * 0.25 * buildX, 0.88, 0.04);
+    tasset.rotation.set(0.06, side * Math.PI * 0.42, -side * 0.24);
+    bodyPivot.add(tasset);
+  });
+
+  // 3. Faceted Archetype-Specific Torso
   const torsoPivot = new THREE.Group();
   torsoPivot.position.set(0, 1.0, 0);
-
-  const torsoGeo = createSculptedTorsoGeo(1.04 * buildScale, 0.74, 0.78, 0.24, 0.36);
+  const torsoHeight = spiritId === 'benteng' ? 0.84 : 0.78;
+  const torsoGeo = createFacetedTorsoGeo(spiritId, torsoHeight, spiritId === 'benteng' ? 6 : 8, 1.0, 0.76);
   const torso = new THREE.Mesh(torsoGeo, bodyMat);
   torso.castShadow = true;
 
-  // Flowing Tapered Martial Coat-Tail / Cape
-  const capeGeo = createSculptedLathe(
-    [
-      [0.37, -0.28],
-      [0.3, 0.0],
-      [0.22, 0.22],
-    ],
-    12,
-    8,
-    1.05,
-    0.16,
+  // Front armored sternum / chest emblem plate
+  const chestPlate = new THREE.Mesh(_chestCrestGeo, trimMat);
+  chestPlate.scale.set(
+    spiritId === 'benteng' ? 1.25 : spiritId === 'bara' ? 1.05 : 0.72,
+    spiritId === 'benteng' ? 0.96 : 0.68,
+    0.85,
   );
-  const cape = new THREE.Mesh(capeGeo, trimMat);
-  cape.position.set(0, 0.48, -0.22);
-  cape.rotation.x = 0.14;
+  chestPlate.position.set(0, torsoHeight * 0.66, 0.24 * (spiritId === 'benteng' ? 1.28 : 1.0));
+  torsoPivot.add(chestPlate);
+
+  // Archetype Back Cloak / Mantle / Quiver / Thunder Ring
+  const capeGeo = createArmorPlateGeo(
+    spiritId === 'panah' ? 0.28 : 0.42,
+    spiritId === 'bara' ? 0.66 : 0.56,
+    spiritId === 'bayang' ? 0.3 : 0.48,
+    0.66,
+    0.032,
+  );
+  const cape = new THREE.Mesh(capeGeo, spiritId === 'bara' || spiritId === 'bayang' ? trimMat : bodyMat);
+  cape.position.set(0, 0.46, -0.26 * buildZ);
+  cape.rotation.x = 0.18;
 
   const capeLowerPivot = new THREE.Group();
-  capeLowerPivot.position.set(0, -0.24, 0);
+  capeLowerPivot.position.set(0, -0.28, 0);
   const capeLower = new THREE.Mesh(capeGeo, bodyMat);
-  capeLower.scale.set(1.12, 1.04, 0.9);
-  capeLower.position.set(0, -0.2, -0.02);
+  capeLower.scale.set(spiritId === 'bayang' ? 0.76 : 1.08, 1.02, 0.9);
+  capeLower.position.set(0, -0.24, -0.02);
   capeLowerPivot.add(capeLower);
   cape.add(capeLowerPivot);
 
-  // Flowing Neck Scarf Tails
+  // Flowing angular scarf / collar tails
   const scarfPivot = new THREE.Group();
-  scarfPivot.position.set(0, 0.72, -0.17);
-  const ribbonGeo = createExtrudedBladeGeo(0.54, 0.14, 0.06, 0.018);
+  scarfPivot.position.set(0, torsoHeight - 0.04, -0.18);
+  const ribbonGeo = createExtrudedBladeGeo(spiritId === 'bayang' ? 0.76 : 0.54, 0.14, 0.12, 0.018);
   const scarfTailA = new THREE.Mesh(ribbonGeo, trimMat);
-  scarfTailA.position.set(-0.08, -0.22, -0.04);
-  scarfTailA.rotation.set(0.32, 0, -0.18);
+  scarfTailA.position.set(-0.09, -0.24, -0.05);
+  scarfTailA.rotation.set(0.36, 0, -0.22);
   const scarfTailB = new THREE.Mesh(ribbonGeo, bodyMat);
-  scarfTailB.position.set(0.08, -0.22, -0.06);
-  scarfTailB.rotation.set(0.4, 0, 0.18);
+  scarfTailB.position.set(0.09, -0.24, -0.07);
+  scarfTailB.rotation.set(0.44, 0, 0.22);
   scarfPivot.add(scarfTailA, scarfTailB);
 
-  // 4. Sculpted Seamless Arms
-  const upperArmGeo = createSculptedLathe(
-    [
-      [0.072, -0.32],
-      [0.095, -0.16],
-      [0.098, 0.02],
-    ],
-    14,
-    8,
-    0.94 * buildScale,
-    1.02 * buildScale,
-  );
-  const forearmGeo = createSculptedLathe(
-    [
-      [0.056, -0.29],
-      [0.08, -0.14],
-      [0.076, 0.02],
-    ],
-    14,
-    8,
-    0.92 * buildScale,
-    1.02 * buildScale,
-  );
-  const pauldronGeo = createArmorShieldGeo(0.26 * buildScale, 0.24 * buildScale, 0.06);
+  // Archetype-unique back ornaments!
+  if (spiritId === 'guruh') {
+    const boltHalo = new THREE.Group();
+    boltHalo.position.set(0, 0.58, -0.34);
+    for (let i = 0; i < 4; i++) {
+      const ang = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      const bolt = new THREE.Mesh(_lightningBoltGeo, glowMat);
+      bolt.scale.setScalar(0.38);
+      bolt.position.set(Math.cos(ang) * 0.42, Math.sin(ang) * 0.42, 0);
+      bolt.rotation.z = ang - Math.PI / 2;
+      boltHalo.add(bolt);
+    }
+    torsoPivot.add(boltHalo);
+  } else if (spiritId === 'panah') {
+    const quiver = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.065, 0.62, 6), trimMat);
+    quiver.position.set(-0.16, 0.58, -0.3);
+    quiver.rotation.set(0.15, 0, 0.42);
+    torsoPivot.add(quiver);
+    for (let i = 0; i < 3; i++) {
+      const fletch = new THREE.Mesh(_spikeLockGeo, glowMat);
+      fletch.scale.set(0.38, 0.55, 0.45);
+      fletch.position.set(-0.24 + i * 0.06, 0.88, -0.28 - i * 0.02);
+      fletch.rotation.z = 0.42;
+      torsoPivot.add(fletch);
+    }
+  } else if (spiritId === 'bara') {
+    const collar = new THREE.Mesh(createArmorPlateGeo(0.66, 0.52, 0.34, 0.28, 0.05), trimMat);
+    collar.position.set(0, torsoHeight + 0.02, -0.18);
+    collar.rotation.x = -0.35;
+    torsoPivot.add(collar);
+  }
+
+  // 4. Faceted Angular Arms & Distinct Archetype Pauldrons
+  const upperArmGeo = createFacetedLimbGeo(0.105 * buildX, 0.1 * buildX, 0.072 * buildX, 0.32, 6, 0.94, 1.04);
+  const forearmGeo = createFacetedLimbGeo(0.078 * buildX, 0.088 * buildX, 0.058 * buildX, 0.29, 6, 0.92, 1.04);
 
   const buildArm = (side: -1 | 1) => {
     const armPivot = new THREE.Group();
-    armPivot.position.set(side * shoulderSpan, 0.64, 0);
+    armPivot.position.set(side * shoulderSpan, torsoHeight - 0.14, 0);
 
     const upperArm = new THREE.Mesh(upperArmGeo, bodyMat);
     upperArm.castShadow = true;
 
-    const pauldron = new THREE.Mesh(pauldronGeo, trimMat);
-    pauldron.position.set(side * 0.06, 0.03, 0);
-    pauldron.rotation.set(0, side * Math.PI * 0.45, -side * 0.45);
+    const pauldronScale =
+      spiritId === 'benteng' ? 0.56 : spiritId === 'bara' ? 0.48 : spiritId === 'guruh' ? 0.34 : 0.3;
+    const pauldron = new THREE.Mesh(
+      spiritId === 'benteng' ? _bastionPauldronGeo : _shieldPlateGeo,
+      trimMat,
+    );
+    pauldron.scale.setScalar(pauldronScale);
+    pauldron.position.set(side * (spiritId === 'benteng' ? 0.12 : 0.07), 0.04, 0);
+    pauldron.rotation.set(0, side * Math.PI * 0.46, -side * (spiritId === 'bara' ? 0.58 : 0.38));
 
     const forearmPivot = new THREE.Group();
     forearmPivot.position.set(0, -0.3, 0);
-    const forearm = new THREE.Mesh(forearmGeo, skinMat);
+    const forearm = new THREE.Mesh(forearmGeo, spiritId === 'guruh' ? skinMat : bodyMat);
     forearm.castShadow = true;
 
-    const hand = buildCombatFist(skinMat, trimMat, buildScale);
+    const hand = buildAngularGauntletFist(skinMat, trimMat, spiritId === 'benteng' ? 1.18 : 1.0);
     hand.position.set(0, -0.28, 0);
 
     forearmPivot.add(forearm, hand);
@@ -567,97 +830,92 @@ export function buildArticulatedFighterRig(
   const armL = buildArm(-1);
   const armR = buildArm(1);
 
-  // Archetype left-arm weapon / beveled shield
+  // Archetype left-arm iconic weapon/shield
   if (spiritId === 'benteng') {
     const buckler = new THREE.Mesh(_shieldPlateGeo, trimMat);
-    buckler.scale.setScalar(0.55);
+    buckler.scale.set(0.68, 0.72, 1.0);
     buckler.rotation.y = -Math.PI / 2;
-    buckler.position.set(-0.11, -0.18, 0.06);
+    buckler.position.set(-0.14, -0.18, 0.08);
     armL.forearmPivot.add(buckler);
   } else if (spiritId === 'bayang') {
-    const blade = new THREE.Mesh(_kerisBladeGeo, trimMat);
-    blade.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
-    blade.position.set(0, -0.32, 0.42);
-    armL.forearmPivot.add(blade);
+    const leftBlade = new THREE.Mesh(_kerisBladeGeo, trimMat);
+    leftBlade.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
+    leftBlade.position.set(0, -0.32, 0.42);
+    armL.forearmPivot.add(leftBlade);
   } else if (spiritId === 'panah') {
-    const bowArc = new THREE.Mesh(_bowArcGeo, trimMat);
-    bowArc.scale.setScalar(0.84);
-    bowArc.rotation.y = Math.PI / 2;
-    bowArc.position.set(0, -0.24, 0.22);
-    armL.forearmPivot.add(bowArc);
+    const greatbow = new THREE.Mesh(_greatbowGeo, trimMat);
+    greatbow.scale.setScalar(0.84);
+    greatbow.rotation.y = Math.PI / 2;
+    greatbow.position.set(0, -0.24, 0.28);
+    armL.forearmPivot.add(greatbow);
+  } else if (spiritId === 'guruh') {
+    const boltL = new THREE.Mesh(_lightningBoltGeo, glowMat);
+    boltL.scale.setScalar(0.5);
+    boltL.rotation.x = Math.PI / 2;
+    boltL.position.set(0, -0.28, 0.28);
+    armL.forearmPivot.add(boltL);
   }
 
-  // Right hand beveled weapon / aura blade
-  const weaponGlow = new THREE.Mesh(
-    _kerisBladeGeo,
-    new THREE.MeshStandardMaterial({
-      color: trimHex,
-      emissive: trimHex,
-      emissiveIntensity: 1.25,
-      roughness: 0.2,
-      metalness: 0.7,
-    }),
-  );
-  weaponGlow.scale.set(spiritId === 'bayang' ? 1.05 : 0.72, spiritId === 'bayang' ? 1.1 : 0.65, 1.0);
-  weaponGlow.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
-  weaponGlow.position.set(0, -0.32, spiritId === 'bayang' ? 0.48 : 0.32);
+  // Right-arm iconic glowing weapon
+  const weaponGeo =
+    spiritId === 'guruh'
+      ? _lightningBoltGeo
+      : spiritId === 'bara'
+        ? _standBladeGeo
+        : spiritId === 'benteng'
+          ? _bastionPauldronGeo
+          : _kerisBladeGeo;
+  const weaponGlow = new THREE.Mesh(weaponGeo, glowMat);
+  if (spiritId === 'guruh') {
+    weaponGlow.scale.setScalar(0.62);
+    weaponGlow.rotation.x = Math.PI / 2;
+    weaponGlow.position.set(0, -0.3, 0.34);
+  } else if (spiritId === 'bara') {
+    weaponGlow.scale.set(0.64, 0.88, 0.8);
+    weaponGlow.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
+    weaponGlow.position.set(0, -0.32, 0.62);
+  } else if (spiritId === 'benteng') {
+    weaponGlow.scale.set(0.45, 0.42, 1.35);
+    weaponGlow.position.set(0.08, -0.34, 0.2);
+  } else {
+    weaponGlow.scale.set(spiritId === 'bayang' ? 1.12 : 0.72, spiritId === 'bayang' ? 1.15 : 0.65, 1.0);
+    weaponGlow.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
+    weaponGlow.position.set(0, -0.32, spiritId === 'bayang' ? 0.48 : 0.32);
+  }
   armR.forearmPivot.add(weaponGlow);
 
-  // 5. Continuous Vertex-Sculpted Human Head with Painted Anime Face Texture!
+  // 5. Chiseled Head + Unique Archetype Headgear (NO balloon egg!)
   const headPivot = new THREE.Group();
-  headPivot.position.set(0, 0.77, 0);
+  headPivot.position.set(0, torsoHeight - 0.01, 0);
 
   const neck = new THREE.Mesh(
-    createSculptedLathe(
-      [
-        [0.125, -0.02],
-        [0.102, 0.08],
-        [0.108, 0.16],
-      ],
-      12,
-      6,
-      0.95,
-      1.05,
-    ),
+    createFacetedLimbGeo(0.11, 0.105, 0.13, 0.18, 6, 0.95, 1.05),
     skinMat,
   );
-  const headMesh = new THREE.Mesh(_fighterHeadGeo, faceMat);
-  headMesh.position.set(0, 0.28, 0.01);
+  neck.position.set(0, 0.16, 0);
+  const headMesh = new THREE.Mesh(getFighterHeadGeo(spiritId), faceMat);
+  headMesh.position.set(0, 0.29, 0.01);
   headMesh.castShadow = true;
 
-  const hairCap = new THREE.Mesh(createFlowingHairGeo(0.225, spiritId), hairMat);
-  hairCap.position.set(0, 0.305, -0.015);
-  hairCap.rotation.x = -0.14;
-
-  headPivot.add(neck, headMesh, hairCap);
-
-  // Compact challenger / Benteng curved brow horns
-  if (spiritId === 'benteng' || isChallenger) {
-    const hornGeo = createExtrudedBladeGeo(0.26, 0.06, 0.06, 0.02);
-    [-1, 1].forEach((side) => {
-      const horn = new THREE.Mesh(hornGeo, trimMat);
-      horn.position.set(side * 0.145, 0.45, 0.1);
-      horn.rotation.set(0.32, side * 0.2, -side * 0.55);
-      headPivot.add(horn);
-    });
-  }
+  const headgear = buildFighterHeadgear(spiritId, hairMat, trimMat, glowMat, isChallenger);
+  headPivot.add(neck, headMesh, headgear);
 
   let bossHalo: THREE.Mesh | undefined;
   if (isChallenger && powerScale > 1.05) {
     bossHalo = new THREE.Mesh(
-      new THREE.TorusGeometry(0.62, 0.032, 6, 22),
+      new THREE.TorusGeometry(0.64, 0.032, 4, 8),
       new THREE.MeshBasicMaterial({
         color: powerScale >= 1.4 ? '#fde047' : '#ef4444',
         transparent: true,
-        opacity: 0.72,
+        opacity: 0.76,
       }),
     );
-    bossHalo.position.set(0, 0.68, -0.44);
+    bossHalo.position.set(0, 0.7, -0.44);
     torsoPivot.add(bossHalo);
   }
 
   const spiritHalo = new THREE.Mesh(
-    new THREE.TorusGeometry(0.5, 0.024, 6, 20),
+    new THREE.TorusGeometry(0.52, 0.025, 4, 6),
     new THREE.MeshBasicMaterial({
       color: trimHex,
       transparent: true,
@@ -665,11 +923,11 @@ export function buildArticulatedFighterRig(
       depthWrite: false,
     }),
   );
-  spiritHalo.position.set(0, 0.62, -0.34);
+  spiritHalo.position.set(0, 0.64, -0.34);
   torsoPivot.add(spiritHalo);
 
   const slashArc = new THREE.Mesh(
-    new THREE.RingGeometry(1.1, 1.82, 22, 1, -0.45, Math.PI * 1.2),
+    new THREE.RingGeometry(1.12, 1.88, 22, 1, -0.45, Math.PI * 1.2),
     new THREE.MeshBasicMaterial({
       color: trimHex,
       side: THREE.DoubleSide,
@@ -681,7 +939,7 @@ export function buildArticulatedFighterRig(
   slashArc.position.set(0, 1.38, 0.25);
 
   torsoPivot.add(torso, cape, scarfPivot, armL.armPivot, armR.armPivot, headPivot);
-  bodyPivot.add(legL.legPivot, legR.legPivot, pelvis, belt, torsoPivot, slashArc);
+  bodyPivot.add(legL.legPivot, legR.legPivot, pelvis, beltBuckle, torsoPivot, slashArc);
 
   return {
     group,
@@ -709,8 +967,12 @@ export function buildArticulatedFighterRig(
 }
 
 /**
- * Builds a textured, vertex-sculpted Guardian Spirit ("Roh Penjaga") whose visible
- * 3D armor pieces evolve at EVERY single upgrade level (Lv.1 -> Lv.10 Triple SSS!).
+ * Builds 5 radically DISTINCT, angular/mythical Guardian Spirits ("Roh Penjaga"):
+ * - guruh: Raijin Dewa Petir (Horned Kabuto Striker + Hex Thunder-Drum Halo)
+ * - bayang: Phantom Reaper (Jagged Cloaked Wraith + Scythe + Raven Wings)
+ * - bara: Naga Api (TRUE Dragon Head + Articulated Wyvern Wings + Flame Tail)
+ * - benteng: Golem Kota (Monolithic Citadel Titan + Castle Crown + Twin Shields)
+ * - panah: Garuda Bintang (Avian Beak-Visor Phoenix + Tiered Crystal Wings + Greatbow)
  */
 export function buildArticulatedStandRig(
   spiritId: SpiritId,
@@ -725,344 +987,417 @@ export function buildArticulatedStandRig(
 
   const standTex = getStandArmorTextures(standPrimary, standEmissive, lvl);
 
-  // Rich brushed-metal + glowing rune-vein PBR materials (GPU-friendly MeshStandardMaterial)
   const armorMat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
     map: standTex.map,
     bumpMap: standTex.bumpMap,
-    bumpScale: 0.04,
+    bumpScale: 0.045,
     emissive: new THREE.Color(standEmissive),
     emissiveMap: standTex.emissiveMap,
-    emissiveIntensity: 0.9 + lvl * 0.09,
+    emissiveIntensity: 0.85 + lvl * 0.09,
     roughness: 0.28,
-    metalness: 0.78,
+    metalness: 0.8,
     transparent: true,
     opacity: 0.96,
   });
 
   const heavyArmorMat = new THREE.MeshStandardMaterial({
     color: lvl >= 7 ? '#d9b54e' : standPrimary,
-    roughness: 0.24,
-    metalness: 0.88,
+    roughness: 0.22,
+    metalness: 0.9,
     emissive: lvl >= 7 ? '#ca8a04' : standEmissive,
-    emissiveIntensity: lvl >= 7 ? 0.42 : 0.24,
+    emissiveIntensity: lvl >= 7 ? 0.44 : 0.26,
   });
 
   const glowMat = new THREE.MeshStandardMaterial({
     color: lvl >= 10 ? '#fde047' : standEmissive,
-    roughness: 0.18,
-    metalness: 0.58,
+    roughness: 0.16,
+    metalness: 0.56,
     emissive: lvl >= 10 ? '#facc15' : standEmissive,
-    emissiveIntensity: 1.2 + (lvl - 1) * 0.08,
+    emissiveIntensity: 1.25 + (lvl - 1) * 0.08,
     transparent: true,
-    opacity: 0.95,
+    opacity: 0.96,
   });
 
   const goldTrimMat = new THREE.MeshStandardMaterial({
     color: lvl >= 7 ? '#fde047' : standEmissive,
-    roughness: 0.18,
-    metalness: 0.92,
+    roughness: 0.16,
+    metalness: 0.94,
     emissive: lvl >= 7 ? '#eab308' : standEmissive,
-    emissiveIntensity: lvl >= 7 ? 0.58 : 0.34,
+    emissiveIntensity: lvl >= 7 ? 0.6 : 0.36,
   });
 
   const torsoPivot = new THREE.Group();
   torsoPivot.position.set(0, 1.88, 0);
   bodyPivot.add(torsoPivot);
 
-  const torsoScaleX = spiritId === 'benteng' ? 1.18 : spiritId === 'bayang' ? 0.92 : 1.04;
+  const torsoScaleX =
+    spiritId === 'benteng' ? 1.28 : spiritId === 'bara' ? 1.15 : spiritId === 'bayang' ? 0.86 : 1.04;
 
-  // Continuous vertex-sculpted Spirit torso with rune-engraved armor texture (ZERO glued spheres!)
-  const chestGeo = createSculptedTorsoGeo(torsoScaleX, 0.72, 1.44, 0.34, 0.68);
+  // 1. Distinct Archetype Torso Silhouette
+  const chestGeo =
+    spiritId === 'benteng'
+      ? new THREE.CylinderGeometry(0.92, 0.56, 1.48, 6)
+      : spiritId === 'bayang'
+        ? createFacetedTorsoGeo('bayang', 1.52, 6, 1.55, 0.92)
+        : spiritId === 'bara'
+          ? createFacetedTorsoGeo('bara', 1.48, 7, 1.72, 1.06)
+          : spiritId === 'panah'
+            ? createFacetedTorsoGeo('panah', 1.46, 6, 1.52, 0.88)
+            : createFacetedTorsoGeo('guruh', 1.48, 8, 1.76, 1.02);
+
   const chest = new THREE.Mesh(chestGeo, armorMat);
+  if (spiritId === 'benteng') {
+    chest.position.set(0, 0.74, 0);
+    chest.scale.set(1.06, 1.0, 0.78);
+  }
   torsoPivot.add(chest);
 
-  // Flowing ethereal tail wisps below waist
+  // 2. Distinct Lower Wisp / Dragon Tail / Shadow Cloak Ribbons
   const wispPivot = new THREE.Group();
-  wispPivot.position.set(0, -0.02, 0);
-  const wispMain = new THREE.Mesh(
-    createSculptedLathe(
-      [
-        [0.015, -1.05],
-        [0.2, -0.45],
-        [0.32, 0.0],
-      ],
-      12,
-      8,
-      1.0,
-      0.62,
-    ),
-    armorMat,
-  );
-  wispPivot.add(wispMain);
+  wispPivot.position.set(0, 0.0, 0);
+  if (spiritId === 'bara') {
+    // Segmented curling volcanic dragon tail!
+    for (let i = 0; i < 4; i++) {
+      const seg = new THREE.Mesh(
+        new THREE.ConeGeometry(0.24 - i * 0.04, 0.55, 5),
+        i % 2 === 0 ? heavyArmorMat : glowMat,
+      );
+      seg.position.set(0, -0.22 - i * 0.34, -0.18 - i * 0.22);
+      seg.rotation.x = Math.PI + 0.5 + i * 0.28;
+      wispPivot.add(seg);
+    }
+  } else if (spiritId === 'bayang') {
+    // 5 Razor jagged shadow-reaper cloak ribbons
+    for (let i = -2; i <= 2; i++) {
+      const rib = new THREE.Mesh(_standBladeGeo, i === 0 ? heavyArmorMat : armorMat);
+      rib.scale.set(0.45, 0.88 - Math.abs(i) * 0.12, 0.7);
+      rib.position.set(i * 0.22, -0.58 + Math.abs(i) * 0.08, -Math.abs(i) * 0.08);
+      rib.rotation.set(Math.PI, 0, i * 0.16);
+      wispPivot.add(rib);
+    }
+  } else if (spiritId === 'benteng') {
+    // Heavy angular floating fortress bastion keel
+    const keel = new THREE.Mesh(new THREE.ConeGeometry(0.54, 1.15, 6), heavyArmorMat);
+    keel.rotation.x = Math.PI;
+    keel.position.set(0, -0.54, 0);
+    wispPivot.add(keel);
+  } else if (spiritId === 'panah') {
+    // Twin swept phoenix comet tail feathers
+    [-1, 1].forEach((side) => {
+      const feather = new THREE.Mesh(_wingBladeLargeGeo, glowMat);
+      feather.scale.set(0.46, 0.78, 0.8);
+      feather.position.set(side * 0.2, -0.68, -0.18);
+      feather.rotation.set(Math.PI - 0.32, side * 0.22, side * 0.22);
+      wispPivot.add(feather);
+    });
+  } else {
+    // Guruh: crackling lightning tail shard
+    const shard = new THREE.Mesh(_lightningBoltGeo, glowMat);
+    shard.scale.set(0.9, 1.35, 1.0);
+    shard.position.set(0, -0.56, 0);
+    wispPivot.add(shard);
+  }
   torsoPivot.add(wispPivot);
 
-  // Sculpted armored shoulders (base silhouette present at all levels, reinforced at Lv.3+)
-  const shoulderGeo = createArmorShieldGeo(0.56 * torsoScaleX, 0.62, 0.12);
+  // 3. Distinct Archetype Shoulders
+  const shoulderGeo =
+    spiritId === 'benteng'
+      ? _bastionPauldronGeo
+      : spiritId === 'guruh'
+        ? _lightningBoltGeo
+        : _shieldPlateGeo;
   const shoulderL = new THREE.Mesh(shoulderGeo, lvl >= 3 ? heavyArmorMat : armorMat);
-  shoulderL.position.set(-0.8 * torsoScaleX, 1.18, 0);
-  shoulderL.rotation.set(0, -Math.PI * 0.42, 0.45);
   const shoulderR = new THREE.Mesh(shoulderGeo, lvl >= 3 ? heavyArmorMat : armorMat);
-  shoulderR.position.set(0.8 * torsoScaleX, 1.18, 0);
-  shoulderR.rotation.set(0, Math.PI * 0.42, -0.45);
+  if (spiritId === 'benteng') {
+    shoulderL.scale.set(1.18, 1.12, 1.25);
+    shoulderR.scale.set(1.18, 1.12, 1.25);
+    shoulderL.position.set(-1.12, 1.28, 0);
+    shoulderR.position.set(1.12, 1.28, 0);
+    shoulderL.rotation.set(0, -Math.PI * 0.4, 0.35);
+    shoulderR.rotation.set(0, Math.PI * 0.4, -0.35);
+  } else if (spiritId === 'guruh') {
+    shoulderL.scale.set(1.1, 0.95, 1.1);
+    shoulderR.scale.set(1.1, 0.95, 1.1);
+    shoulderL.position.set(-0.92, 1.36, 0);
+    shoulderR.position.set(0.92, 1.36, 0);
+    shoulderL.rotation.set(0, 0, 0.72);
+    shoulderR.rotation.set(0, Math.PI, -0.72);
+  } else {
+    shoulderL.scale.set(0.62 * torsoScaleX, 0.56, 0.95);
+    shoulderR.scale.set(0.62 * torsoScaleX, 0.56, 0.95);
+    shoulderL.position.set(-0.84 * torsoScaleX, 1.2, 0);
+    shoulderR.position.set(0.84 * torsoScaleX, 1.2, 0);
+    shoulderL.rotation.set(0, -Math.PI * 0.42, 0.48);
+    shoulderR.rotation.set(0, Math.PI * 0.42, -0.48);
+  }
   torsoPivot.add(shoulderL, shoulderR);
 
-  // Continuous sculpted Spirit head with glowing etched visor eyes
+  // 4. Distinct Non-Generic Mythical Heads!
   const headPivot = new THREE.Group();
-  headPivot.position.set(0, 1.44, 0);
+  headPivot.position.set(0, 1.46, 0);
   torsoPivot.add(headPivot);
 
-  const standNeck = new THREE.Mesh(
-    createSculptedLathe(
-      [
-        [0.2, 0],
-        [0.165, 0.16],
-        [0.175, 0.28],
-      ],
-      12,
-      6,
-    ),
-    armorMat,
-  );
-  const head = new THREE.Mesh(_standHeadGeo, armorMat);
-  head.position.set(0, 0.44, 0.01);
+  let head: THREE.Mesh;
+  let crest: THREE.Mesh;
 
-  const visorBand = new THREE.Mesh(
-    new THREE.TorusGeometry(0.24, 0.036, 6, 18, Math.PI * 0.8),
-    glowMat,
-  );
-  visorBand.rotation.set(Math.PI / 2, 0, Math.PI * 0.1);
-  visorBand.position.set(0, 0.46, 0.08);
+  if (spiritId === 'bara') {
+    // True Elongated Volcanic Dragon Head + Curved Obsidian Horns!
+    head = new THREE.Mesh(_dragonHeadGeo, heavyArmorMat);
+    head.position.set(0, 0.42, 0.14);
+    head.scale.setScalar(1.08);
+    const eyeBar = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.06, 0.14), glowMat);
+    eyeBar.position.set(0, 0.5, 0.28);
+    crest = new THREE.Mesh(_kerisBladeGeo, glowMat);
+    crest.scale.set(0.85, 0.95, 1.0);
+    crest.position.set(0, 0.9, -0.22);
+    crest.rotation.x = -0.72;
+    [-1, 1].forEach((side) => {
+      const dHorn = new THREE.Mesh(_kerisBladeGeo, goldTrimMat);
+      dHorn.scale.set(0.9, 1.15, 1.0);
+      dHorn.position.set(side * 0.28, 0.78, -0.18);
+      dHorn.rotation.set(-0.78, side * 0.35, -side * 0.46);
+      headPivot.add(dHorn);
+    });
+    headPivot.add(head, eyeBar, crest);
+  } else if (spiritId === 'bayang') {
+    // Pointed Hooded Shadow Reaper Skull-Mask
+    head = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.92, 5), heavyArmorMat);
+    head.position.set(0, 0.5, -0.02);
+    head.rotation.x = -0.14;
+    const facePlate = new THREE.Mesh(_reaperFaceGeo, armorMat);
+    facePlate.position.set(0, 0.36, 0.22);
+    const slitEye = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.05, 0.08), glowMat);
+    slitEye.position.set(0, 0.42, 0.28);
+    crest = new THREE.Mesh(_spikeLockGeo, glowMat);
+    crest.position.set(0, 0.96, -0.1);
+    crest.rotation.x = -0.35;
+    headPivot.add(head, facePlate, slitEye, crest);
+  } else if (spiritId === 'benteng') {
+    // Crenellated Castle-Crown Citadel Great-Helm
+    head = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.4, 0.66, 6), heavyArmorMat);
+    head.position.set(0, 0.42, 0.04);
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.07, 0.12), glowMat);
+    visor.position.set(0, 0.44, 0.34);
+    crest = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.42, 0.64), goldTrimMat);
+    crest.position.set(0, 0.88, 0);
+    [-1, 1].forEach((side) => {
+      const battlement = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.28, 0.24), goldTrimMat);
+      battlement.position.set(side * 0.28, 0.78, 0.1);
+      headPivot.add(battlement);
+    });
+    headPivot.add(head, visor, crest);
+  } else if (spiritId === 'panah') {
+    // Avian Garuda Eagle-Mask with Sharp Golden Beak & Valkyrie Plume
+    head = new THREE.Mesh(getStandHeadGeo('panah'), armorMat);
+    head.position.set(0, 0.44, 0.02);
+    const beak = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.36, 4), goldTrimMat);
+    beak.rotation.x = Math.PI / 2 + 0.2;
+    beak.position.set(0, 0.38, 0.36);
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.055, 0.1), glowMat);
+    visor.position.set(0, 0.5, 0.26);
+    crest = new THREE.Mesh(_wingBladeMedGeo, glowMat);
+    crest.scale.set(0.55, 0.68, 0.8);
+    crest.position.set(0, 0.94, -0.18);
+    crest.rotation.x = -0.35;
+    headPivot.add(head, beak, visor, crest);
+  } else {
+    // Guruh: Samurai Raijin Kabuto Mask + Jagged Lightning Crest Horns
+    head = new THREE.Mesh(getStandHeadGeo('guruh'), armorMat);
+    head.position.set(0, 0.44, 0.02);
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.065, 0.12), glowMat);
+    visor.position.set(0, 0.48, 0.28);
+    crest = new THREE.Mesh(_lightningBoltGeo, glowMat);
+    crest.scale.set(0.75, 0.95, 1.0);
+    crest.position.set(0, 1.04, 0.12);
+    [-1, 1].forEach((side) => {
+      const kabuto = new THREE.Mesh(_kerisBladeGeo, goldTrimMat);
+      kabuto.scale.set(0.65, 0.85, 1.0);
+      kabuto.position.set(side * 0.36, 0.78, 0.08);
+      kabuto.rotation.set(0.18, side * 0.22, -side * 0.72);
+      headPivot.add(kabuto);
+    });
+    headPivot.add(head, visor, crest);
+  }
 
-  const crest = new THREE.Mesh(
-    createExtrudedBladeGeo(spiritId === 'bayang' ? 0.88 : 0.72, 0.18, 0.08, 0.035),
-    glowMat,
-  );
-  crest.position.set(0, 0.92, -0.02);
-  headPivot.add(standNeck, head, visorBand, crest);
-
-  // === PROGRESSIVE SPIRIT ARMOR — NEW 3D ARMOR PIECE AT EVERY UPGRADE (Lv.2 -> Lv.10) ===
-
-  // Lv.2: Pelindung Dada (Contoured Chest Cuirass & Glowing Core Gem)
+  // === PROGRESSIVE ARMOR UPGRADES (Lv.2 -> Lv.10 SSS!) ===
   let coreGem: THREE.Mesh | undefined;
-  if (lvl >= 2) {
+  if (lvl >= 2 || spiritId === 'benteng') {
     const cuirass = new THREE.Mesh(_chestCrestGeo, heavyArmorMat);
-    cuirass.scale.set(torsoScaleX * 1.45, 1.25, 1.35);
-    cuirass.position.set(0, 0.94, 0.36);
+    cuirass.scale.set(torsoScaleX * 1.4, 1.25, 1.35);
+    cuirass.position.set(0, 0.92, 0.4);
     torsoPivot.add(cuirass);
 
-    coreGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), glowMat);
-    coreGem.scale.set(0.9, 1.28, 0.55);
-    coreGem.position.set(0, 0.96, 0.48);
+    coreGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), glowMat);
+    coreGem.scale.set(0.95, 1.3, 0.56);
+    coreGem.position.set(0, 0.94, 0.54);
     torsoPivot.add(coreGem);
   }
 
-  // Lv.3: Perisai Bahu (Twin Layered Curved Pauldron Plates + Curved Horn Crest)
   if (lvl >= 3) {
-    const hornGeo = createExtrudedBladeGeo(0.62 + (lvl >= 9 ? 0.18 : 0), 0.13, 0.18, 0.035);
     [-1, 1].forEach((side) => {
-      const horn = new THREE.Mesh(hornGeo, goldTrimMat);
-      horn.position.set(side * 0.32, 0.86, 0.06);
-      horn.rotation.set(0.24, side * 0.25, -side * 0.62);
-      headPivot.add(horn);
-
       const outerGuard = new THREE.Mesh(_shieldPlateGeo, goldTrimMat);
-      outerGuard.scale.set(0.54, 0.58, 0.8);
-      outerGuard.position.set(side * 0.96 * torsoScaleX, 1.3, 0.04);
-      outerGuard.rotation.set(0, side * Math.PI * 0.4, -side * 0.64);
+      outerGuard.scale.set(0.56, 0.6, 0.8);
+      outerGuard.position.set(side * 1.02 * torsoScaleX, 1.34, 0.06);
+      outerGuard.rotation.set(0, side * Math.PI * 0.4, -side * 0.62);
       torsoPivot.add(outerGuard);
     });
   }
 
-  // Lv.4: Kolar & Sabuk Besi (Sculpted Gorget Collar & Armored Waist Sash Belt)
-  if (lvl >= 4) {
-    const gorget = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.075, 6, 18), goldTrimMat);
-    gorget.rotation.x = Math.PI / 2;
-    gorget.position.set(0, 1.36, 0.04);
-    const waistBelt = new THREE.Mesh(new THREE.TorusGeometry(0.39, 0.08, 6, 18), goldTrimMat);
-    waistBelt.rotation.x = Math.PI / 2;
-    waistBelt.scale.set(1.06, 0.78, 1);
-    waistBelt.position.set(0, -0.02, 0);
-    torsoPivot.add(gorget, waistBelt);
+  // Guruh Raijin Hex Thunder-Drum Halo (signature non-round halo!)
+  if (spiritId === 'guruh' || lvl >= 8) {
+    const ring = new THREE.Group();
+    ring.position.set(0, 0.86, -0.52);
+    const drumCount = spiritId === 'guruh' ? 6 : 4;
+    for (let i = 0; i < drumCount; i++) {
+      const ang = (i / drumCount) * Math.PI * 2;
+      const node = new THREE.Mesh(
+        spiritId === 'guruh' ? _lightningBoltGeo : _orbitPlateGeo,
+        i % 2 === 0 && lvl >= 7 ? goldTrimMat : glowMat,
+      );
+      node.scale.setScalar(spiritId === 'guruh' ? 0.52 : 0.64);
+      node.position.set(Math.cos(ang) * 1.32, Math.sin(ang) * 1.32, 0);
+      node.rotation.z = ang - Math.PI / 2;
+      ring.add(node);
+    }
+    torsoPivot.add(ring);
   }
 
-  // Lv.5: Visor Dagu & Pelindung Muka (Chiseled Battle Chin Guard)
-  if (lvl >= 5) {
-    const jawGuard = new THREE.Mesh(_chestCrestGeo, goldTrimMat);
-    jawGuard.scale.set(0.75, 0.52, 1.1);
-    jawGuard.position.set(0, 0.26, 0.29);
-    headPivot.add(jawGuard);
-  }
-
-  // Lv.6: Sirip Tempur (Swept Cheek Fins & Back Stabilizer Blades)
-  if (lvl >= 6) {
-    const finGeo = createExtrudedBladeGeo(0.72, 0.16, 0.14, 0.03);
-    [-1, 1].forEach((side) => {
-      const bf = new THREE.Mesh(finGeo, heavyArmorMat);
-      bf.position.set(side * 0.36, 0.64, -0.42);
-      bf.rotation.set(-0.28, side * 0.3, -side * 0.45);
-      torsoPivot.add(bf);
-    });
-  }
-
-  // Lv.7: Sayap Roh Emas (Beveled Swept Extruded Energy Wings + Golden Helmet Crown)
+  // Archetype-Specific Wings (always visible on Bara/Panah/Bayang, unlocked at Lv.7+ for others!)
   let wingPivotL: THREE.Group | undefined;
   let wingPivotR: THREE.Group | undefined;
-  if (lvl >= 7 || spiritId === 'panah' || spiritId === 'bara') {
-    const bladeCount = lvl >= 9 ? 3 : lvl >= 7 ? 2 : 1;
+  if (spiritId === 'bara' || spiritId === 'panah' || spiritId === 'bayang' || lvl >= 7) {
     wingPivotL = new THREE.Group();
-    wingPivotL.position.set(-0.46, 1.02, -0.44);
+    wingPivotL.position.set(-0.46, 1.08, -0.44);
     wingPivotR = new THREE.Group();
-    wingPivotR.position.set(0.46, 1.02, -0.44);
+    wingPivotR.position.set(0.46, 1.08, -0.44);
 
-    for (let i = 0; i < bladeCount; i++) {
-      const geo = i === 0 ? _wingBladeLargeGeo : _wingBladeMedGeo;
-      const mat = i === 0 && lvl >= 7 ? goldTrimMat : glowMat;
-
-      const bL = new THREE.Mesh(geo, mat);
-      bL.position.set(-0.48 - i * 0.16, 0.36 - i * 0.32, -0.08 * i);
-      bL.rotation.z = 1.06 + i * 0.32;
-      wingPivotL.add(bL);
-
-      const bR = new THREE.Mesh(geo, mat);
-      bR.position.set(0.48 + i * 0.16, 0.36 - i * 0.32, -0.08 * i);
-      bR.rotation.set(0, Math.PI, -(1.06 + i * 0.32));
-      wingPivotR.add(bR);
+    if (spiritId === 'bara') {
+      const wL = new THREE.Mesh(_dragonWingGeo, heavyArmorMat);
+      wL.scale.set(-1.12, 1.12, 1.0);
+      wL.position.set(-0.08, 0.28, 0);
+      const wR = new THREE.Mesh(_dragonWingGeo, heavyArmorMat);
+      wR.scale.set(1.12, 1.12, 1.0);
+      wR.position.set(0.08, 0.28, 0);
+      wingPivotL.add(wL);
+      wingPivotR.add(wR);
+    } else if (spiritId === 'panah') {
+      const count = lvl >= 9 ? 4 : 3;
+      for (let i = 0; i < count; i++) {
+        const bL = new THREE.Mesh(i === 0 ? _wingBladeLargeGeo : _wingBladeMedGeo, i === 0 ? goldTrimMat : glowMat);
+        bL.position.set(-0.52 - i * 0.2, 0.44 - i * 0.28, -0.06 * i);
+        bL.rotation.z = 1.0 + i * 0.34;
+        const bR = new THREE.Mesh(i === 0 ? _wingBladeLargeGeo : _wingBladeMedGeo, i === 0 ? goldTrimMat : glowMat);
+        bR.position.set(0.52 + i * 0.2, 0.44 - i * 0.28, -0.06 * i);
+        bR.rotation.set(0, Math.PI, -(1.0 + i * 0.34));
+        wingPivotL.add(bL);
+        wingPivotR.add(bR);
+      }
+    } else if (spiritId === 'bayang') {
+      const rL = new THREE.Mesh(_scytheBladeGeo, heavyArmorMat);
+      rL.scale.set(-0.95, 0.95, 1.0);
+      rL.position.set(-0.56, 0.32, 0);
+      const rR = new THREE.Mesh(_scytheBladeGeo, heavyArmorMat);
+      rR.scale.set(0.95, 0.95, 1.0);
+      rR.position.set(0.56, 0.32, 0);
+      wingPivotL.add(rL);
+      wingPivotR.add(rR);
+    } else {
+      const bladeCount = lvl >= 9 ? 3 : 2;
+      for (let i = 0; i < bladeCount; i++) {
+        const mat = i === 0 && lvl >= 7 ? goldTrimMat : glowMat;
+        const bL = new THREE.Mesh(_wingBladeMedGeo, mat);
+        bL.position.set(-0.48 - i * 0.16, 0.32 - i * 0.28, -0.08 * i);
+        bL.rotation.z = 1.08 + i * 0.32;
+        const bR = new THREE.Mesh(_wingBladeMedGeo, mat);
+        bR.position.set(0.48 + i * 0.16, 0.32 - i * 0.28, -0.08 * i);
+        bR.rotation.set(0, Math.PI, -(1.08 + i * 0.32));
+        wingPivotL.add(bL);
+        wingPivotR.add(bR);
+      }
     }
     torsoPivot.add(wingPivotL, wingPivotR);
   }
 
-  if (lvl >= 7) {
-    const crown = new THREE.Mesh(createExtrudedBladeGeo(0.68, 0.18, 0, 0.04), goldTrimMat);
-    crown.position.set(0, 1.08, 0.08);
-    headPivot.add(crown);
-  }
-
-  // Lv.8: Jubah Perang & Halo Rune (Armored Battle Mantle + Sacred Halo)
-  if (lvl >= 8) {
-    const mantle = new THREE.Mesh(
-      createSculptedLathe(
-        [
-          [0.58, -1.2],
-          [0.48, -0.42],
-          [0.36, 0.18],
-        ],
-        12,
-        6,
-        1.1,
-        0.16,
-      ),
-      heavyArmorMat,
-    );
-    mantle.position.set(0, 0.9, -0.48);
-    mantle.rotation.x = 0.2;
-    torsoPivot.add(mantle);
-
-    const halo = new THREE.Mesh(new THREE.TorusGeometry(0.86, 0.042, 6, 24), goldTrimMat);
-    halo.position.set(0, 0.46, -0.34);
-    headPivot.add(halo);
-  }
-
-  // Lv.9: Aegis Diraja (Outer Celestial Halo + Layered Royal Breastplate)
-  if (lvl >= 9) {
-    const outerHalo = new THREE.Mesh(new THREE.TorusGeometry(1.12, 0.032, 6, 26), glowMat);
-    outerHalo.position.set(0, 0.46, -0.44);
-    headPivot.add(outerHalo);
-
-    const aegisShield = new THREE.Mesh(_shieldPlateGeo, goldTrimMat);
-    aegisShield.scale.set(0.72, 0.65, 1.0);
-    aegisShield.position.set(0, 0.94, 0.46);
-    torsoPivot.add(aegisShield);
-  }
-
-  // Lv.10 (Triple SSS): Regalia Maharaja + 6 Orbiting Armored Rune Shields
+  // Orbiting Armored Rune Shields (Lv.10 SSS or Bara)
   let armorOrbitGroup: THREE.Group | undefined;
   if (lvl >= 10 || spiritId === 'bara') {
     const plateCount = lvl >= 10 ? 6 : 3;
     armorOrbitGroup = new THREE.Group();
-    armorOrbitGroup.position.set(0, 0.56, 0);
+    armorOrbitGroup.position.set(0, 0.62, 0);
     for (let i = 0; i < plateCount; i++) {
       const ang = (i / plateCount) * Math.PI * 2;
       const plate = new THREE.Mesh(
-        _orbitPlateGeo,
+        spiritId === 'bara' ? _kerisBladeGeo : _orbitPlateGeo,
         i % 2 === 0 && lvl >= 10 ? goldTrimMat : glowMat,
       );
-      plate.position.set(Math.cos(ang) * 1.56, Math.sin(ang * 2) * 0.22, Math.sin(ang) * 1.56);
+      plate.position.set(Math.cos(ang) * 1.62, Math.sin(ang * 2) * 0.24, Math.sin(ang) * 1.62);
       plate.rotation.y = -ang + Math.PI / 2;
       armorOrbitGroup.add(plate);
     }
     torsoPivot.add(armorOrbitGroup);
   }
 
-  // Sculpted Armored Stand Arms + Level-Scaled Gauntlets (Lv.5+)
-  const upperArmStandGeo = createSculptedLathe(
-    [
-      [0.14, -0.45],
-      [0.195, -0.22],
-      [0.145, 0.04],
-    ],
-    14,
-    8,
-    0.96,
-    1.04,
-  );
-  const forearmStandGeo = createSculptedLathe(
-    [
-      [0.115, -0.44],
-      [0.17, -0.22],
-      [0.145, 0.02],
-    ],
-    14,
-    8,
-    0.96,
-    1.04,
-  );
+  // 5. Distinct Faceted Spirit Arms & Iconic Mythical Weapons!
+  const upperArmStandGeo = createFacetedLimbGeo(0.18, 0.21, 0.13, 0.46, 6, 0.96, 1.04);
+  const forearmStandGeo = createFacetedLimbGeo(0.15, 0.18, 0.12, 0.44, 6, 0.96, 1.04);
 
   const buildStandArm = (side: -1 | 1) => {
     const armPivot = new THREE.Group();
-    armPivot.position.set(side * 0.88 * torsoScaleX, 1.1, 0.08);
+    armPivot.position.set(side * 0.92 * torsoScaleX, 1.12, 0.08);
     const upperStand = new THREE.Mesh(upperArmStandGeo, armorMat);
 
     const forearmPivot = new THREE.Group();
     forearmPivot.position.set(0, -0.44, 0);
     const forearm = new THREE.Mesh(forearmStandGeo, lvl >= 5 ? heavyArmorMat : armorMat);
 
-    // Lv.5+: Armored beveled forearm gauntlet plates
-    if (lvl >= 5) {
-      const gauntlet = new THREE.Mesh(_orbitPlateGeo, goldTrimMat);
-      gauntlet.scale.set(0.82, 0.72, 1.2);
-      gauntlet.position.set(side * 0.14, -0.22, 0.02);
-      gauntlet.rotation.y = side * Math.PI / 2;
-      forearmPivot.add(gauntlet);
-    }
-
-    const hand = buildCombatFist(glowMat, lvl >= 6 ? goldTrimMat : glowMat, 1.58);
+    const hand = buildAngularGauntletFist(glowMat, lvl >= 6 ? goldTrimMat : heavyArmorMat, 1.68);
     hand.position.set(0, -0.44, 0.02);
 
-    if (spiritId === 'bayang') {
-      const blade = new THREE.Mesh(_standBladeGeo, glowMat);
-      blade.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
-      blade.position.set(0, -0.5, 0.85);
-      forearmPivot.add(blade);
+    if (spiritId === 'bayang' && side === 1) {
+      // Giant Shadow Reaper Scythe!
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 2.35, 6), heavyArmorMat);
+      shaft.rotation.x = Math.PI / 2;
+      shaft.position.set(0, -0.46, 0.55);
+      const scytheHead = new THREE.Mesh(_scytheBladeGeo, glowMat);
+      scytheHead.position.set(0, -0.46, 1.62);
+      scytheHead.rotation.set(0, Math.PI / 2, Math.PI * 0.1);
+      forearmPivot.add(shaft, scytheHead);
     } else if (spiritId === 'benteng' && side === -1) {
       const bastionShield = new THREE.Mesh(_shieldPlateGeo, heavyArmorMat);
+      bastionShield.scale.set(1.22, 1.25, 1.15);
       bastionShield.rotation.y = -Math.PI / 2;
-      bastionShield.position.set(-0.22, -0.32, 0.16);
+      bastionShield.position.set(-0.26, -0.32, 0.22);
       forearmPivot.add(bastionShield);
     } else if (spiritId === 'panah') {
       if (side === -1) {
-        const bow = new THREE.Mesh(_bowArcGeo, glowMat);
+        const bow = new THREE.Mesh(_greatbowGeo, glowMat);
         bow.scale.setScalar(1.48);
         bow.rotation.y = Math.PI / 2;
-        bow.position.set(0, -0.4, 0.32);
+        bow.position.set(0, -0.4, 0.36);
         forearmPivot.add(bow);
       } else {
-        const astralArrow = new THREE.Mesh(_standBladeGeo, glowMat);
-        astralArrow.scale.set(0.45, 0.9, 1.0);
+        const astralArrow = new THREE.Mesh(_standBladeGeo, goldTrimMat);
+        astralArrow.scale.set(0.42, 1.05, 1.0);
         astralArrow.rotation.x = Math.PI / 2;
-        astralArrow.position.set(0, -0.44, 0.56);
+        astralArrow.position.set(0, -0.44, 0.65);
         forearmPivot.add(astralArrow);
       }
+    } else if (spiritId === 'bara') {
+      // Volcanic Wyvern Twin Lava Claws
+      [-0.1, 0, 0.1].forEach((ox) => {
+        const claw = new THREE.Mesh(_kerisBladeGeo, glowMat);
+        claw.scale.set(0.55, 0.62, 0.7);
+        claw.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
+        claw.position.set(ox, -0.5, 0.42);
+        forearmPivot.add(claw);
+      });
+    } else if (spiritId === 'guruh') {
+      const bolt = new THREE.Mesh(_lightningBoltGeo, glowMat);
+      bolt.scale.setScalar(0.88);
+      bolt.rotation.x = Math.PI / 2;
+      bolt.position.set(0, -0.46, 0.52);
+      forearmPivot.add(bolt);
     }
 
     forearmPivot.add(forearm, hand);
@@ -1074,13 +1409,15 @@ export function buildArticulatedStandRig(
   const standArmR = buildStandArm(1);
   torsoPivot.add(standArmL.armPivot, standArmR.armPivot);
 
+  // Geometric Hex/Octa Ground Aura Rings (less generic circle!)
+  const ringSegs = spiritId === 'benteng' ? 6 : spiritId === 'bayang' ? 5 : 8;
   const auraRing = new THREE.Mesh(
-    new THREE.RingGeometry(1.15, 1.56, 28),
+    new THREE.RingGeometry(1.18, 1.54, ringSegs),
     new THREE.MeshBasicMaterial({
       color: standEmissive,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.74,
+      opacity: 0.72,
       depthWrite: false,
     }),
   );
@@ -1088,12 +1425,12 @@ export function buildArticulatedStandRig(
   auraRing.position.y = 0.08;
 
   const auraRingOuter = new THREE.Mesh(
-    new THREE.RingGeometry(1.74, 1.94, 28),
+    new THREE.RingGeometry(1.74, 1.94, ringSegs),
     new THREE.MeshBasicMaterial({
       color: lvl >= 7 ? '#fde047' : standEmissive,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: lvl >= 7 ? 0.62 : 0.42,
+      opacity: lvl >= 7 ? 0.6 : 0.4,
       depthWrite: false,
     }),
   );
@@ -1169,7 +1506,7 @@ export function animateFighterRig(
     rig.legPivotL.rotation.x = isMoving ? Math.sin(walkPhase) * 0.6 : -0.38;
     rig.legPivotR.rotation.x = isMoving ? -Math.sin(walkPhase) * 0.6 : 0.38;
     rig.cape.rotation.x = 0.62 + Math.sin(elapsed * 18) * 0.16;
-    rig.weaponGlow.scale.setScalar(1.5);
+    rig.weaponGlow.scale.setScalar(1.35);
     applyJoints(
       -0.16,
       Math.sin(elapsed * 6) * 0.34,
@@ -1348,7 +1685,6 @@ export function animateStandRig(
   let dampRate = 13;
 
   if (actionHint === 'team_combo') {
-    // Alternating whirlwind barrage with wide shoulder whip & soaring bob
     const cycle = (elapsed * 7.5) % 3;
     const snap = Math.sin(elapsed * 32);
     const oppSnap = Math.sin(elapsed * 32 + Math.PI);
@@ -1369,7 +1705,6 @@ export function animateStandRig(
     tFrX = -0.18 + Math.max(0, -oppSnap) * 0.85;
     dampRate = 24;
   } else if (actionHint === 'ready') {
-    // Coiled heroic anticipation stance before unleashing skill!
     const pulse = Math.sin(elapsed * 14);
     tBodyY = 0.34 + pulse * 0.11;
     tBodyPitch = -0.12;
@@ -1401,7 +1736,6 @@ export function animateStandRig(
     tFrX = -1.65;
     dampRate = 18;
   } else if (skillSlot === 3 || actionHint === 'rage') {
-    // Multi-phase Ultimate Rage choreography: ascend -> spiral strike -> explosive cross release!
     const p = Math.max(0, Math.min(1, actionProgress || ((elapsed * 0.9) % 1)));
     if (p < 0.28) {
       const k = p / 0.28;
@@ -1446,7 +1780,6 @@ export function animateStandRig(
   } else if (skillKind === 'rush' && (skillSlot > 0 || actionHint === 'attack')) {
     const p = actionProgress > 0 ? actionProgress : (elapsed * 2.2) % 1;
     if (spiritId === 'bayang') {
-      // Sweeping Assassin Twin-Scythe X-Slash!
       const whip = spiritWhip(p);
       tBodyY = 0.18 + Math.sin(p * Math.PI) * 0.35;
       tBodyPitch = 0.28 * whip;
@@ -1462,7 +1795,6 @@ export function animateStandRig(
       tFlX = -0.22;
       tFrX = -0.28;
     } else if (spiritId === 'bara') {
-      // Solar Spiral Twin-Palm Burst
       const whip = spiritWhip(p);
       tBodyY = 0.42 + Math.sin(p * Math.PI) * 0.38;
       tBodyPitch = -0.18 + 0.36 * whip;
@@ -1475,7 +1807,6 @@ export function animateStandRig(
       tFlX = -0.14;
       tFrX = -0.14;
     } else {
-      // Explosive Guruh/Melee Dynamic Jab-Cross-Uppercut Barrage!
       const f1 = Math.sin(elapsed * 30 + v * 1.4);
       const f2 = Math.sin(elapsed * 30 + Math.PI + v * 1.4);
       const upperWave = Math.sin(elapsed * 10);
@@ -1497,7 +1828,6 @@ export function animateStandRig(
     }
     dampRate = 24;
   } else if (skillKind === 'dash_slam' || skillSlot === 2) {
-    // Titanic Overhead Arc -> Ground-Shattering Double-Fist Smash or Rising Dragon!
     const p = actionProgress > 0 ? actionProgress : (elapsed * 1.6) % 1;
     const isRising = isAirborne || v === 1;
     if (isRising) {
@@ -1559,7 +1889,6 @@ export function animateStandRig(
     tFrX = -1.15;
     dampRate = 11;
   } else {
-    // Organic hovering martial breath & floating micro-sway
     const hover = Math.sin(elapsed * 4.1);
     const sway = Math.cos(elapsed * 2.6);
     tBodyY = 0.26 + hover * 0.18;

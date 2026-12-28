@@ -104,6 +104,7 @@ interface FighterVisual {
   walkPhase: number;
   smoothVx: number;
   bobOffset: number;
+  spinAngle: number;
 }
 
 interface Particle {
@@ -131,6 +132,7 @@ const _emberGeo = new THREE.OctahedronGeometry(0.13, 0);
 const _flameDropGeo = new THREE.ConeGeometry(0.15, 0.62, 6);
 const _trailRibbonGeo = new THREE.BoxGeometry(0.055, 0.085, 2.4);
 const _ringGeo = new THREE.TorusGeometry(0.85, 0.095, 8, 28);
+const _ragePillarGeo = new THREE.CylinderGeometry(0.45, 1.35, 14, 10, 1, true);
 const _hitCoreGeo = new THREE.SphereGeometry(0.45, 12, 10);
 const _hitBladeGeo = new THREE.ConeGeometry(0.11, 2.35, 4);
 const _ghostGeo = new THREE.CapsuleGeometry(0.32, 0.95, 4, 8);
@@ -150,6 +152,58 @@ function whipSnap(p: number): number {
   }
   const active = (clamped - 0.16) / 0.84;
   return Math.pow(Math.sin(active * Math.PI), 0.52);
+}
+
+/** Shortest-angle exponential damping across [-PI, PI] so fighters never snap 180°/360° */
+function dampAngle(current: number, target: number, lambda: number, dt: number): number {
+  let delta = (target - current) % (Math.PI * 2);
+  if (delta > Math.PI) delta -= Math.PI * 2;
+  if (delta < -Math.PI) delta += Math.PI * 2;
+  return current + delta * (1 - Math.exp(-lambda * dt));
+}
+
+/**
+ * Exact kinematic lowest-point floor-clearance solver in bodyPivot local space.
+ * Rig constants from spiritModelBuilder.ts: hipY=0.94, thigh=0.43, shin+boot=0.51 (sole at y=0.0).
+ * Returns the minimum safe bp.position.y so boots, knees, torso, or head never clip below y=0.0.
+ */
+function computeMinSafeBodyY(p: AnimPose): number {
+  const hipY = 0.94;
+  const thigh = 0.43;
+  const shinBoot = 0.51;
+  const cp = Math.cos(p.bodyPitch);
+  const sp = Math.sin(p.bodyPitch);
+
+  const projectY = (y: number, z: number) => y * cp - z * sp;
+
+  const legLowY = (legPitch: number, shinBend: number) => {
+    const kneeY = hipY - Math.cos(legPitch) * thigh;
+    const kneeZ = -Math.sin(legPitch) * thigh;
+    const shinA = legPitch + shinBend;
+    const footY = kneeY - Math.cos(shinA) * shinBoot;
+    const footZ = kneeZ - Math.sin(shinA) * shinBoot;
+    return Math.min(projectY(kneeY, kneeZ) - 0.08, projectY(footY, footZ));
+  };
+
+  const minFootL = legLowY(p.legLPitch, p.shinLBend);
+  const minFootR = legLowY(p.legRPitch, p.shinRBend);
+  const pelvisLow = projectY(0.92, 0) - 0.18;
+  const headLow = projectY(1.68, 0) - 0.24;
+  const shoulderLow = projectY(1.36, 0) - 0.22;
+
+  const lowestLocalY = Math.min(minFootL, minFootR, pelvisLow, headLow, shoulderLow);
+  return Math.max(0, -lowestLocalY * Math.max(0.75, p.squashY) + 0.015);
+}
+
+/** Exact crouch foot-plant offset so bent knees sit naturally on y=0.0 without sinking */
+function computeFootPlantY(p: AnimPose): number {
+  const hipY = 0.94;
+  const thigh = 0.43;
+  const shinBoot = 0.51;
+  const footL = hipY - Math.cos(p.legLPitch) * thigh - Math.cos(p.legLPitch + p.shinLBend) * shinBoot;
+  const footR = hipY - Math.cos(p.legRPitch) * thigh - Math.cos(p.legRPitch + p.shinRBend) * shinBoot;
+  const lowestFoot = Math.min(footL, footR);
+  return Math.max(0, -lowestFoot * Math.max(0.75, p.squashY) + 0.015);
 }
 
 function disposeObjectSubtree(root: THREE.Object3D): void {
@@ -516,6 +570,7 @@ export class FighterThreeRenderer {
       walkPhase: f.id === 'p1' ? 0 : Math.PI * 0.65,
       smoothVx: 0,
       bobOffset: 0,
+      spinAngle: 0,
     };
   }
 
@@ -705,9 +760,54 @@ export class FighterThreeRenderer {
       this.shockRings.push({
         mesh: innerRing,
         life: 0,
-        maxLife: ev.kind === 'rage' || ev.kind === 'stand_rush' ? 0.45 : 0.28,
-        grow: ev.kind === 'rage' ? 5.8 : 3.2,
+        maxLife: ev.kind === 'rage' || ev.kind === 'stand_rush' ? 0.48 : 0.28,
+        grow: ev.kind === 'rage' ? 7.2 : 3.2,
       });
+
+      if (ev.kind === 'rage') {
+        // Massive horizontal ground detonation ring + vertical energy eruption pillar
+        const groundBlast = new THREE.Mesh(
+          _ringGeo,
+          new THREE.MeshBasicMaterial({
+            color: ev.color,
+            transparent: true,
+            opacity: 0.96,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          }),
+        );
+        groundBlast.position.set(ev.x, 0.14, 0.2);
+        groundBlast.rotation.x = -Math.PI / 2;
+        groundBlast.scale.setScalar(0.38);
+        this.scene.add(groundBlast);
+        this.shockRings.push({
+          mesh: groundBlast,
+          life: 0,
+          maxLife: 0.62,
+          grow: 9.4,
+        });
+
+        const skyPillar = new THREE.Mesh(
+          _ragePillarGeo,
+          new THREE.MeshBasicMaterial({
+            color: '#fef08a',
+            transparent: true,
+            opacity: 0.62,
+            side: THREE.DoubleSide,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          }),
+        );
+        skyPillar.position.set(ev.x, 6.2, 0.1);
+        this.scene.add(skyPillar);
+        this.shockRings.push({
+          mesh: skyPillar,
+          life: 0,
+          maxLife: 0.48,
+          grow: 2.8,
+        });
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.62);
+      }
     }
 
     const ring = new THREE.Mesh(
@@ -780,14 +880,20 @@ export class FighterThreeRenderer {
     });
   }
 
-  private animateFighterPose(vis: FighterVisual, f: FighterSimEntity, t: number, dt: number): void {
+  private animateFighterPose(
+    vis: FighterVisual,
+    f: FighterSimEntity,
+    t: number,
+    dt: number,
+    soloFocusSide: 'p1' | 'p2' | null = null,
+  ): void {
     const r = vis.fighterRig;
     const bp = r.bodyPivot;
     const prog = f.actionDuration > 0 ? Math.min(1, f.actionTimer / f.actionDuration) : 0;
 
     vis.root.position.set(f.x, 0, 0);
     const targetGroupYaw = f.facing === 1 ? Math.PI / 2 : -Math.PI / 2;
-    r.group.rotation.y = THREE.MathUtils.damp(r.group.rotation.y, targetGroupYaw, 18, dt);
+    r.group.rotation.y = dampAngle(r.group.rotation.y, targetGroupYaw, 18, dt);
 
     // Track smoothed horizontal velocity for fluid momentum lean & ice-skate-free stride cycle
     vis.smoothVx = THREE.MathUtils.damp(vis.smoothVx, f.vx, 14, dt);
@@ -795,7 +901,9 @@ export class FighterThreeRenderer {
     const absVx = Math.abs(vis.smoothVx);
     const speedBlend = Math.min(1, absVx / 5.2);
     const strideDir = facingVx >= 0 ? 1 : -1;
-    vis.walkPhase += Math.max(0.8, absVx) * 2.15 * strideDir * dt;
+    if (absVx > 0.15) {
+      vis.walkPhase += absVx * 2.25 * strideDir * dt;
+    }
 
     vis.shadowPlane.position.y = 0.025;
     vis.shadowPlane.scale.setScalar(Math.max(0.45, 1 - f.y * 0.14));
@@ -868,9 +976,9 @@ export class FighterThreeRenderer {
         const isCrouchStance = f.spiritId === 'bayang';
         const isFloatStance = f.spiritId === 'bara';
         bobTarget = isFloatStance
-          ? 0.12 + Math.sin(t * 4.5) * 0.085
+          ? 0.14 + Math.sin(t * 4.5) * 0.085
           : isCrouchStance
-            ? -0.12 + Math.abs(bob) * 0.065
+            ? 0.01 + Math.abs(bob) * 0.055
             : Math.abs(bob) * 0.075;
         tgt.bodyPitch = (isCrouchStance ? 0.17 : 0.07) + momLean * 0.65;
         tgt.bodyRoll = sway * 0.05;
@@ -918,81 +1026,84 @@ export class FighterThreeRenderer {
       }
       case 'crouch': {
         const sway = Math.sin(t * 7.5 + sideOffset);
-        tgt.bodyY = Math.max(0, f.y) - 0.46 + Math.abs(sway) * 0.025;
+        tgt.bodyY = Math.max(0, f.y) + Math.abs(sway) * 0.02;
         tgt.torsoPitch = 0.34;
         tgt.torsoYaw = sway * 0.1;
         tgt.headPitch = -0.26;
-        tgt.legLPitch = -1.18;
-        tgt.shinLBend = 1.68;
-        tgt.legRPitch = -0.84;
-        tgt.shinRBend = 1.38;
+        tgt.legLPitch = -1.08;
+        tgt.shinLBend = 1.56;
+        tgt.legRPitch = -0.78;
+        tgt.shinRBend = 1.28;
         tgt.armLPitch = -1.08;
         tgt.forearmLBend = -1.45;
         tgt.armRPitch = -1.18;
         tgt.forearmRBend = -1.45;
-        tgt.squashY = 0.87;
-        dampLambda = 26;
+        tgt.squashY = 0.89;
+        dampLambda = 24;
         break;
       }
       case 'crouch_slide': {
-        const lean = f.vx * f.facing >= 0 ? -0.52 : 0.42;
-        tgt.bodyY = Math.max(0, f.y) - 0.52;
+        const lean = f.vx * f.facing >= 0 ? -0.44 : 0.38;
+        tgt.bodyY = Math.max(0, f.y);
         tgt.bodyPitch = lean;
-        tgt.torsoPitch = lean * 0.6;
-        tgt.torsoYaw = -0.45;
-        tgt.legLPitch = -1.48;
-        tgt.shinLBend = 0.14;
-        tgt.legRPitch = -0.78;
-        tgt.shinRBend = 1.48;
+        tgt.torsoPitch = lean * 0.52;
+        tgt.torsoYaw = -0.42;
+        tgt.legLPitch = -1.25;
+        tgt.shinLBend = 0.25;
+        tgt.legRPitch = -0.72;
+        tgt.shinRBend = 1.32;
         tgt.armLPitch = 0.45;
         tgt.armRPitch = -1.35;
         tgt.capePitch = 1.25;
         tgt.capeLowerPitch = 1.1;
-        tgt.squashY = 0.84;
-        dampLambda = 34;
+        tgt.squashY = 0.88;
+        dampLambda = 28;
         break;
       }
       case 'jump': {
         const isDoubleFlip = f.airJumpsLeft === 0;
         const rising = f.vy > 0;
         if (isDoubleFlip) {
-          // Acrobatic tucked forward/back somersault on double jump!
-          tgt.bodyPitch = t * 14.5 * (f.vx * f.facing >= -0.2 ? 1 : -1);
-          tgt.torsoPitch = 0.45;
-          tgt.legLPitch = -1.25;
-          tgt.shinLBend = 1.75;
-          tgt.legRPitch = -1.15;
-          tgt.shinRBend = 1.75;
-          tgt.armLPitch = -1.45;
-          tgt.armRPitch = -1.45;
-          tgt.squashY = 0.94;
+          // Smooth continuous relative somersault on double jump (no random angle snap!)
+          vis.spinAngle += 11.8 * (f.vx * f.facing >= -0.2 ? 1 : -1) * dt;
+          tgt.bodyPitch = vis.spinAngle;
+          tgt.torsoPitch = 0.42;
+          tgt.legLPitch = -1.15;
+          tgt.shinLBend = 1.6;
+          tgt.legRPitch = -1.05;
+          tgt.shinRBend = 1.6;
+          tgt.armLPitch = -1.4;
+          tgt.armRPitch = -1.4;
+          tgt.squashY = 0.95;
         } else {
+          vis.spinAngle = 0;
           tgt.bodyPitch = THREE.MathUtils.clamp((f.vx * f.facing) * 0.03, -0.22, 0.25);
-          tgt.torsoPitch = rising ? -0.14 : 0.26;
-          tgt.legLPitch = rising ? -0.95 : -0.54;
-          tgt.shinLBend = rising ? 1.42 : 0.88;
-          tgt.legRPitch = rising ? -0.35 : 0.28;
-          tgt.shinRBend = rising ? 0.98 : 0.42;
-          tgt.armLPitch = -1.55;
-          tgt.armLRoll = 0.62;
-          tgt.armRPitch = -1.12;
-          tgt.armRRoll = -0.62;
-          tgt.squashY = rising ? 1.11 : 0.94;
+          tgt.torsoPitch = rising ? -0.14 : 0.24;
+          tgt.legLPitch = rising ? -0.92 : -0.5;
+          tgt.shinLBend = rising ? 1.38 : 0.84;
+          tgt.legRPitch = rising ? -0.35 : 0.26;
+          tgt.shinRBend = rising ? 0.92 : 0.4;
+          tgt.armLPitch = -1.5;
+          tgt.armLRoll = 0.58;
+          tgt.armRPitch = -1.08;
+          tgt.armRRoll = -0.58;
+          tgt.squashY = rising ? 1.09 : 0.95;
         }
         dampLambda = 20;
         break;
       }
       case 'wall_jump': {
-        tgt.bodyPitch = prog * Math.PI * 2;
+        vis.spinAngle = prog * Math.PI * 2;
+        tgt.bodyPitch = vis.spinAngle;
         tgt.torsoPitch = 0.35;
-        tgt.legLPitch = -1.1;
-        tgt.shinLBend = 1.55;
-        tgt.legRPitch = -0.65;
-        tgt.shinRBend = 1.15;
-        tgt.armLPitch = -1.8;
-        tgt.armRPitch = -1.2;
-        tgt.squashY = 1.06;
-        dampLambda = 30;
+        tgt.legLPitch = -1.05;
+        tgt.shinLBend = 1.48;
+        tgt.legRPitch = -0.62;
+        tgt.shinRBend = 1.1;
+        tgt.armLPitch = -1.75;
+        tgt.armRPitch = -1.18;
+        tgt.squashY = 1.05;
+        dampLambda = 24;
         break;
       }
       case 'dash_fwd': {
@@ -1046,20 +1157,20 @@ export class FighterThreeRenderer {
         break;
       }
       case 'crouch_block': {
-        tgt.bodyY = Math.max(0, f.y) - 0.46;
+        tgt.bodyY = Math.max(0, f.y);
         tgt.torsoPitch = 0.24;
-        tgt.legLPitch = -1.1;
-        tgt.shinLBend = 1.65;
-        tgt.legRPitch = -0.75;
-        tgt.shinRBend = 1.35;
+        tgt.legLPitch = -1.04;
+        tgt.shinLBend = 1.52;
+        tgt.legRPitch = -0.72;
+        tgt.shinRBend = 1.25;
         tgt.armLPitch = -1.55;
         tgt.armLRoll = -0.4;
         tgt.forearmLBend = -1.8;
         tgt.armRPitch = -1.6;
         tgt.armRRoll = 0.4;
         tgt.forearmRBend = -1.8;
-        tgt.squashY = 0.88;
-        dampLambda = 32;
+        tgt.squashY = 0.9;
+        dampLambda = 26;
         break;
       }
       case 'punch1': {
@@ -1335,18 +1446,18 @@ export class FighterThreeRenderer {
       case 'kick_low': {
         const snap = whipSnap(prog);
         const v = f.attackVariant % 2;
-        tgt.bodyY = Math.max(0, f.y) - 0.56 * Math.max(0, snap);
-        tgt.torsoPitch = -0.46 * snap;
+        tgt.bodyY = Math.max(0, f.y);
+        tgt.torsoPitch = -0.34 * snap;
         tgt.bodyYaw = (v === 0 ? -1 : 1) * prog * Math.PI * 1.9;
-        tgt.legRPitch = -1.78 * snap;
-        tgt.shinRBend = 0.08;
-        tgt.legLPitch = -1.04;
-        tgt.shinLBend = 1.52;
+        tgt.legRPitch = -1.58 * snap;
+        tgt.shinRBend = 0.1;
+        tgt.legLPitch = -0.96;
+        tgt.shinLBend = 1.42;
         tgt.slashOpacity = Math.max(0, snap) * 0.9;
         tgt.slashRotX = Math.PI / 2.2;
         tgt.slashRotZ = (v === 0 ? -1 : 1) * prog * 5.4;
         tgt.slashScale = 1.28;
-        dampLambda = 40;
+        dampLambda = 34;
         break;
       }
       case 'air_slam': {
@@ -1372,7 +1483,7 @@ export class FighterThreeRenderer {
       }
       case 'special_ready': {
         const pulse = Math.sin(t * 28) * 0.09;
-        tgt.bodyY = Math.max(0, f.y) - 0.16 + Math.abs(pulse) * 0.38;
+        tgt.bodyY = Math.max(0, f.y) + Math.abs(pulse) * 0.34;
         tgt.torsoPitch = -0.28;
         tgt.torsoYaw = f.attackVariant % 2 === 0 ? -0.92 : 0.92;
         tgt.torsoRoll = 0.14;
@@ -1383,26 +1494,26 @@ export class FighterThreeRenderer {
         tgt.armLPitch = -1.96;
         tgt.armLRoll = 0.72;
         tgt.forearmLBend = -0.35;
-        tgt.legLPitch = -0.74;
-        tgt.shinLBend = 1.02;
-        tgt.legRPitch = 0.66;
-        tgt.shinRBend = 0.58;
+        tgt.legLPitch = -0.68;
+        tgt.shinLBend = 0.94;
+        tgt.legRPitch = 0.58;
+        tgt.shinRBend = 0.54;
         tgt.capePitch = 0.85 + Math.sin(t * 22) * 0.2;
         tgt.capeLowerPitch = 0.76;
-        tgt.squashY = 0.88 + prog * 0.16;
+        tgt.squashY = 0.92 + prog * 0.12;
         weaponScale = 2.2 + Math.sin(t * 32) * 0.45;
         tgt.slashOpacity = 0.58 * Math.sin(prog * Math.PI);
         tgt.slashRotX = Math.PI / 2;
         tgt.slashRotZ = prog * 7.2;
         tgt.slashScale = 1.55 - prog * 0.32;
-        dampLambda = 34;
+        dampLambda = 28;
         break;
       }
       case 'special_brace': {
         const shake = Math.sin(t * 24) * 0.035;
-        tgt.bodyY = Math.max(0, f.y) - 0.24;
-        tgt.torsoPitch = 0.24;
-        tgt.torsoYaw = -0.46 + shake;
+        tgt.bodyY = Math.max(0, f.y);
+        tgt.torsoPitch = 0.22;
+        tgt.torsoYaw = -0.44 + shake;
         tgt.headPitch = -0.2;
         tgt.armLPitch = -1.58;
         tgt.armLRoll = -0.5;
@@ -1410,13 +1521,13 @@ export class FighterThreeRenderer {
         tgt.armRPitch = -1.68;
         tgt.armRRoll = 0.5;
         tgt.forearmRBend = -1.8;
-        tgt.legLPitch = -0.85;
-        tgt.shinLBend = 1.18;
-        tgt.legRPitch = 0.66;
-        tgt.shinRBend = 0.58;
+        tgt.legLPitch = -0.78;
+        tgt.shinLBend = 1.08;
+        tgt.legRPitch = 0.58;
+        tgt.shinRBend = 0.52;
         tgt.capePitch = -0.38 - Math.sin(t * 18) * 0.14;
-        tgt.squashY = 0.91;
-        dampLambda = 30;
+        tgt.squashY = 0.93;
+        dampLambda = 26;
         break;
       }
       case 'special1':
@@ -1506,31 +1617,42 @@ export class FighterThreeRenderer {
         break;
       }
       case 'team_combo': {
-        // Iconic JoJo Stand-Command Finger Point Pose!
-        const pulse = Math.sin(t * 24) * 0.08;
-        tgt.bodyY = f.y + 0.14 + Math.abs(pulse) * 0.25;
-        tgt.torsoPitch = -0.34;
-        tgt.torsoYaw = -0.56;
-        tgt.torsoRoll = 0.14;
-        tgt.headPitch = 0.16;
-        tgt.armRPitch = -1.62 + pulse; // Sharp command point forward toward rival!
-        tgt.armRRoll = -0.18;
-        tgt.forearmRBend = -0.08;
-        tgt.armLPitch = 0.35;
-        tgt.armLRoll = 0.65;
-        tgt.forearmLBend = -1.4;
-        tgt.legLPitch = -0.68;
-        tgt.shinLBend = 0.85;
-        tgt.legRPitch = 0.58;
-        tgt.shinRBend = 0.45;
-        tgt.capePitch = 1.05 + Math.sin(t * 26) * 0.22;
-        tgt.capeLowerPitch = 0.95;
-        weaponScale = 2.4;
-        tgt.slashOpacity = 0.88;
-        tgt.slashRotX = 0.25;
-        tgt.slashRotZ = t * 9.0;
-        tgt.slashScale = 1.85;
-        dampLambda = 32;
+        // Dynamic Soaring Multi-Strike Flurry — Fighter rushes & strikes alongside the 5 Guardian Spirits!
+        const flurry = Math.sin(t * 26);
+        const kickPhase = Math.floor(prog * 5) % 2 === 1;
+        tgt.bodyY = f.y + 0.14 + Math.abs(Math.sin(t * 10)) * 0.28;
+        tgt.bodyPitch = kickPhase ? -0.38 + Math.sin(t * 16) * 0.18 : 0.32 + flurry * 0.12;
+        tgt.bodyYaw = kickPhase ? Math.sin(t * 14) * 0.85 : Math.sin(t * 18) * 0.42;
+        tgt.torsoPitch = kickPhase ? -0.25 : 0.4;
+        tgt.torsoYaw = flurry * 0.72;
+        tgt.torsoRoll = Math.cos(t * 14) * 0.16;
+        if (kickPhase) {
+          tgt.legRPitch = -1.95 - flurry * 0.25;
+          tgt.shinRBend = 0.12;
+          tgt.legLPitch = -0.78;
+          tgt.shinLBend = 1.18;
+          tgt.armLPitch = -1.2;
+          tgt.armLRoll = 0.75;
+          tgt.armRPitch = -1.2;
+          tgt.armRRoll = -0.75;
+        } else {
+          tgt.armLPitch = -2.05 - flurry * 0.48;
+          tgt.armRPitch = -2.05 + flurry * 0.48;
+          tgt.forearmLBend = -0.18;
+          tgt.forearmRBend = -0.18;
+          tgt.legLPitch = -0.82;
+          tgt.shinLBend = 1.02;
+          tgt.legRPitch = 0.62;
+          tgt.shinRBend = 0.55;
+        }
+        tgt.capePitch = 1.15 + Math.sin(t * 24) * 0.2;
+        tgt.capeLowerPitch = 1.0;
+        weaponScale = 2.15 + Math.abs(flurry) * 0.9;
+        tgt.slashOpacity = 0.92;
+        tgt.slashRotX = kickPhase ? 0.35 : 0.18;
+        tgt.slashRotZ = t * 10.5;
+        tgt.slashScale = 1.92;
+        dampLambda = 30;
         break;
       }
       case 'hitstun':
@@ -1597,77 +1719,104 @@ export class FighterThreeRenderer {
       }
     }
 
+    // Reset spin angle whenever fighter is no longer in a flip state
+    if (!(f.action === 'jump' && f.airJumpsLeft === 0) && f.action !== 'wall_jump') {
+      vis.spinAngle = 0;
+    }
+
+    // Visually tilt punches & kicks to follow the player's joystick vertical aim!
+    const aimY = f.aimY ?? 0;
+    if (Math.abs(aimY) > 0.25) {
+      if (
+        f.action === 'punch1' ||
+        f.action === 'punch2' ||
+        f.action === 'punch3' ||
+        f.action === 'uppercut'
+      ) {
+        tgt.torsoPitch -= aimY * 0.26;
+        tgt.armLPitch -= aimY * 0.52;
+        tgt.armRPitch -= aimY * 0.52;
+      } else if (
+        f.action === 'kick_high' ||
+        f.action === 'kick_low' ||
+        f.action === 'kick_air'
+      ) {
+        tgt.torsoPitch += aimY * 0.22;
+        tgt.legRPitch -= aimY * 0.45;
+      }
+    }
+
     // Separate crisp physical altitude (f.y) from smoothly damped procedural bounce/crouch/landing offsets
     if (f.action === 'idle' || f.action === 'walk_fwd' || f.action === 'walk_back' || f.action === 'victory') {
-      tgt.bodyY = f.y + bobTarget;
+      tgt.bodyY = Math.max(0, f.y) + bobTarget;
     }
 
     // Apply natural knee-bend landing compression & elastic rebound right after touching down!
     if (f.justLanded > 0 && f.y <= 0.02 && !highSpeedMove) {
       const landFactor = Math.sin((f.justLanded / 0.22) * Math.PI);
-      bobTarget -= 0.19 * landFactor;
-      tgt.bodyY -= 0.19 * landFactor;
-      tgt.torsoPitch += 0.2 * landFactor;
-      tgt.shinLBend += 0.48 * landFactor;
-      tgt.shinRBend += 0.48 * landFactor;
-      tgt.squashY = Math.min(tgt.squashY, 1 - 0.17 * landFactor);
+      tgt.torsoPitch += 0.18 * landFactor;
+      tgt.shinLBend += 0.42 * landFactor;
+      tgt.shinRBend += 0.42 * landFactor;
+      tgt.squashY = Math.min(tgt.squashY, 1 - 0.11 * landFactor);
     }
 
     const p = vis.pose;
-    // Soften overly rigid attack damping (max ~27) + tiered overlapping motion for real martial-arts whip!
+    // Smooth, expressive martial-arts overlapping damping with zero instant rotation snapping!
     const coreLambda = Math.min(26, Math.max(11, dampLambda * 0.78));
     const limbLambda = Math.min(28, Math.max(13, dampLambda * 0.86));
     const extLambda = Math.min(22, Math.max(10, dampLambda * 0.64));
 
     const targetBob = tgt.bodyY - f.y;
     vis.bobOffset = THREE.MathUtils.damp(vis.bobOffset, targetBob, 20, dt);
-    p.bodyY = f.y + vis.bobOffset;
-    p.bodyPitch =
+    p.bodyY = Math.max(0, f.y + vis.bobOffset);
+
+    const isFlipState =
       f.action === 'wall_jump' ||
       f.action === 'air_slam' ||
-      (f.action === 'jump' && f.airJumpsLeft === 0)
-        ? tgt.bodyPitch
-        : THREE.MathUtils.damp(p.bodyPitch, tgt.bodyPitch, coreLambda, dt);
-    p.bodyYaw =
-      f.action === 'punch3' ||
-      f.action === 'punch2' ||
-      f.action === 'kick_low' ||
-      f.action === 'kick_high' ||
-      f.action === 'kick_air' ||
-      f.action === 'air_launcher' ||
-      f.action === 'air_combo_2' ||
-      f.action === 'air_combo_3' ||
-      f.action === 'special1' ||
-      f.action === 'special2'
-        ? tgt.bodyYaw
-        : THREE.MathUtils.damp(p.bodyYaw, tgt.bodyYaw, coreLambda, dt);
-    p.bodyRoll = THREE.MathUtils.damp(p.bodyRoll, tgt.bodyRoll, coreLambda, dt);
-    p.torsoPitch = THREE.MathUtils.damp(p.torsoPitch, tgt.torsoPitch, coreLambda, dt);
-    p.torsoYaw = THREE.MathUtils.damp(p.torsoYaw, tgt.torsoYaw, coreLambda, dt);
-    p.torsoRoll = THREE.MathUtils.damp(p.torsoRoll, tgt.torsoRoll, coreLambda, dt);
-    p.headPitch = THREE.MathUtils.damp(p.headPitch, tgt.headPitch, extLambda, dt);
-    p.armLPitch = THREE.MathUtils.damp(p.armLPitch, tgt.armLPitch, limbLambda, dt);
-    p.armLRoll = THREE.MathUtils.damp(p.armLRoll, tgt.armLRoll, limbLambda, dt);
-    p.forearmLBend = THREE.MathUtils.damp(p.forearmLBend, tgt.forearmLBend, extLambda, dt);
-    p.armRPitch = THREE.MathUtils.damp(p.armRPitch, tgt.armRPitch, limbLambda, dt);
-    p.armRRoll = THREE.MathUtils.damp(p.armRRoll, tgt.armRRoll, limbLambda, dt);
-    p.forearmRBend = THREE.MathUtils.damp(p.forearmRBend, tgt.forearmRBend, extLambda, dt);
-    p.legLPitch = THREE.MathUtils.damp(p.legLPitch, tgt.legLPitch, limbLambda, dt);
-    p.legLRoll = THREE.MathUtils.damp(p.legLRoll, tgt.legLRoll, limbLambda, dt);
-    p.shinLBend = THREE.MathUtils.damp(p.shinLBend, tgt.shinLBend, extLambda, dt);
-    p.legRPitch = THREE.MathUtils.damp(p.legRPitch, tgt.legRPitch, limbLambda, dt);
-    p.legRRoll = THREE.MathUtils.damp(p.legRRoll, tgt.legRRoll, limbLambda, dt);
-    p.shinRBend = THREE.MathUtils.damp(p.shinRBend, tgt.shinRBend, extLambda, dt);
-    p.capePitch = THREE.MathUtils.damp(p.capePitch, tgt.capePitch, 11, dt);
-    p.capeLowerPitch = THREE.MathUtils.damp(p.capeLowerPitch, tgt.capeLowerPitch, 9.5, dt);
+      (f.action === 'jump' && f.airJumpsLeft === 0);
+    p.bodyPitch = isFlipState
+      ? dampAngle(p.bodyPitch, tgt.bodyPitch, 22, dt)
+      : dampAngle(p.bodyPitch, tgt.bodyPitch, coreLambda, dt);
+    p.bodyYaw = dampAngle(p.bodyYaw, tgt.bodyYaw, Math.max(coreLambda, 22), dt);
+    p.bodyRoll = dampAngle(p.bodyRoll, tgt.bodyRoll, coreLambda, dt);
+    p.torsoPitch = dampAngle(p.torsoPitch, tgt.torsoPitch, coreLambda, dt);
+    p.torsoYaw = dampAngle(p.torsoYaw, tgt.torsoYaw, coreLambda, dt);
+    p.torsoRoll = dampAngle(p.torsoRoll, tgt.torsoRoll, coreLambda, dt);
+    p.headPitch = dampAngle(p.headPitch, tgt.headPitch, extLambda, dt);
+    p.armLPitch = dampAngle(p.armLPitch, tgt.armLPitch, limbLambda, dt);
+    p.armLRoll = dampAngle(p.armLRoll, tgt.armLRoll, limbLambda, dt);
+    p.forearmLBend = dampAngle(p.forearmLBend, tgt.forearmLBend, extLambda, dt);
+    p.armRPitch = dampAngle(p.armRPitch, tgt.armRPitch, limbLambda, dt);
+    p.armRRoll = dampAngle(p.armRRoll, tgt.armRRoll, limbLambda, dt);
+    p.forearmRBend = dampAngle(p.forearmRBend, tgt.forearmRBend, extLambda, dt);
+    p.legLPitch = dampAngle(p.legLPitch, tgt.legLPitch, limbLambda, dt);
+    p.legLRoll = dampAngle(p.legLRoll, tgt.legLRoll, limbLambda, dt);
+    p.shinLBend = dampAngle(p.shinLBend, tgt.shinLBend, extLambda, dt);
+    p.legRPitch = dampAngle(p.legRPitch, tgt.legRPitch, limbLambda, dt);
+    p.legRRoll = dampAngle(p.legRRoll, tgt.legRRoll, limbLambda, dt);
+    p.shinRBend = dampAngle(p.shinRBend, tgt.shinRBend, extLambda, dt);
+    p.capePitch = dampAngle(p.capePitch, tgt.capePitch, 11, dt);
+    p.capeLowerPitch = dampAngle(p.capeLowerPitch, tgt.capeLowerPitch, 9.5, dt);
     p.squashY = THREE.MathUtils.damp(p.squashY, tgt.squashY, 18, dt);
     p.slashOpacity = THREE.MathUtils.damp(p.slashOpacity, tgt.slashOpacity, 22, dt);
     p.slashScale = THREE.MathUtils.damp(p.slashScale, tgt.slashScale, 22, dt);
     p.slashRotX = THREE.MathUtils.damp(p.slashRotX, tgt.slashRotX, 24, dt);
     p.slashRotZ = THREE.MathUtils.damp(p.slashRotZ, tgt.slashRotZ, 26, dt);
 
+    // Exact kinematic floor-clearance enforcement — guarantees ZERO floor clipping into arena deck (y = 0.0)!
+    const minSafeY = computeMinSafeBodyY(p);
+    const footPlantY = f.y <= 0.04 ? computeFootPlantY(p) : 0;
+    const groundedTargetY = Math.max(minSafeY, footPlantY);
+    const finalBodyY = f.y <= 0.04 ? Math.max(groundedTargetY, p.bodyY) : Math.max(minSafeY, p.bodyY);
+    // For crouch / landing / idle grounded states, seat boots cleanly on the deck instead of floating
+    const resolvedBodyY =
+      f.y <= 0.04 &&
+      (f.action === 'crouch' || f.action === 'crouch_block' || f.action === 'crouch_slide' || f.action === 'kick_low')
+        ? minSafeY
+        : finalBodyY;
+
     const hitRecoilJitter = f.hitFlash > 0.12 ? Math.sin(t * 95) * 0.095 * f.hitFlash : 0;
-    bp.position.set(hitRecoilJitter, p.bodyY, 0);
+    bp.position.set(hitRecoilJitter, resolvedBodyY, 0);
     bp.rotation.set(p.bodyPitch, p.bodyYaw, p.bodyRoll);
     const invXZ = 1 / Math.sqrt(Math.max(0.75, p.squashY));
     bp.scale.set(invXZ, p.squashY, invXZ);
@@ -1745,19 +1894,25 @@ export class FighterThreeRenderer {
     const activeSummon = f.standTimer > 0;
     const finisherEcho = f.action === 'punch3' || f.action === 'uppercut' || f.action === 'parry_flash';
     const heatGuardianHover = f.heat >= 62 && f.action !== 'ko' && f.action !== 'knockdown';
-    const showStand = activeSummon || finisherEcho || heatGuardianHover || f.action === 'special_brace';
+    const blockedBySoloFocus = Boolean(soloFocusSide && soloFocusSide !== f.id);
+    const forceSoloShow = soloFocusSide === f.id && f.action !== 'ko';
+    const showStand = !blockedBySoloFocus && (forceSoloShow || activeSummon || finisherEcho || heatGuardianHover || f.action === 'special_brace');
 
-    const targetStandScale = activeSummon
-      ? f.standSlot === 3
-        ? 1.28
-        : 0.98
-      : finisherEcho
-        ? 0.84
-        : f.action === 'special_brace'
-          ? 0.88
-          : heatGuardianHover
-            ? 0.66
-            : 0;
+    const targetStandScale = blockedBySoloFocus
+      ? 0
+      : activeSummon
+        ? f.standSlot === 3
+          ? 1.28
+          : 0.98
+        : forceSoloShow
+          ? 1.02
+          : finisherEcho
+            ? 0.84
+            : f.action === 'special_brace'
+              ? 0.88
+              : heatGuardianHover
+                ? 0.66
+                : 0;
     p.standScale = THREE.MathUtils.damp(p.standScale, targetStandScale, 15, dt);
 
     if (showStand || p.standScale > 0.06) {
@@ -1769,14 +1924,17 @@ export class FighterThreeRenderer {
           ? f.facing * 0.95
           : -f.facing * 1.18;
       const targetPosX = THREE.MathUtils.damp(stand.group.position.x, offsetX, 14, dt);
-      const targetPosY = THREE.MathUtils.damp(
-        stand.group.position.y,
-        f.y + (isUlt ? 0.45 : heatGuardianHover && !activeSummon ? 0.6 : 0.25) + Math.sin(t * 5.8 + sideOffset) * 0.14,
-        14,
-        dt,
+      const targetPosY = Math.max(
+        0.28,
+        THREE.MathUtils.damp(
+          stand.group.position.y,
+          Math.max(0.28, f.y + (isUlt ? 0.45 : heatGuardianHover && !activeSummon ? 0.6 : 0.25) + Math.sin(t * 5.8 + sideOffset) * 0.14),
+          14,
+          dt,
+        ),
       );
       stand.group.position.set(targetPosX, targetPosY, isUlt ? -0.9 : -0.55);
-      stand.group.rotation.y = f.facing === 1 ? Math.PI / 2 - 0.15 : -Math.PI / 2 + 0.15;
+      stand.group.rotation.y = dampAngle(stand.group.rotation.y, f.facing === 1 ? Math.PI / 2 - 0.15 : -Math.PI / 2 + 0.15, 16, dt);
       stand.group.scale.setScalar(Math.max(0.05, p.standScale));
 
       const slotIdx = Math.max(0, Math.min(2, (f.standSlot || 1) - 1));
@@ -1970,8 +2128,8 @@ export class FighterThreeRenderer {
       if (snap) {
         this.p1Vis = this.ensureFighterVisual(snap.p1, this.p1Vis);
         this.p2Vis = this.ensureFighterVisual(snap.p2, this.p2Vis);
-        this.animateFighterPose(this.p1Vis, snap.p1, elapsed, dt);
-        this.animateFighterPose(this.p2Vis, snap.p2, elapsed, dt);
+        this.animateFighterPose(this.p1Vis, snap.p1, elapsed, dt, snap.soloFocusSide ?? null);
+        this.animateFighterPose(this.p2Vis, snap.p2, elapsed, dt, snap.soloFocusSide ?? null);
         this.syncTeamFormationStands(snap, elapsed, dt);
         this.syncProjectiles(snap, elapsed);
 
@@ -2157,16 +2315,36 @@ export class FighterThreeRenderer {
         const arcZ = Math.sin(blend * Math.PI) * 1.9;
         const smoothT = blend * blend * (3 - 2 * blend);
 
-        _camTarget.set(
-          THREE.MathUtils.lerp(backLookX, sideFocusX, smoothT),
-          THREE.MathUtils.lerp(backLookY, midY, smoothT),
-          0,
-        );
-        _camPos.set(
-          THREE.MathUtils.lerp(backCamX, sideCamX, smoothT),
-          THREE.MathUtils.lerp(backCamY, sideDesiredY, smoothT),
-          THREE.MathUtils.lerp(backCamZ, sideDesiredZ, smoothT) + arcZ,
-        );
+        if (snap.soloFocusSide) {
+          // Aerial miss or block: keep camera focused strictly on the attacking character + their Guardian Spirit only!
+          const focusF = snap.soloFocusSide === 'p1' ? snap.p1 : snap.p2;
+          const fDir = focusF.facing;
+          _camTarget.set(
+            focusF.x + fDir * 0.45,
+            THREE.MathUtils.clamp(focusF.y + 1.48, 1.35, 7.2),
+            0,
+          );
+          _camPos.set(
+            THREE.MathUtils.clamp(
+              focusF.x - fDir * THREE.MathUtils.lerp(4.1, 0.85, smoothT),
+              -STAGE_HALF_X - 4.2,
+              STAGE_HALF_X + 4.2,
+            ),
+            THREE.MathUtils.clamp(focusF.y + THREE.MathUtils.lerp(2.15, 2.35, smoothT), 1.65, 8.2),
+            THREE.MathUtils.lerp(2.35, 6.75, smoothT),
+          );
+        } else {
+          _camTarget.set(
+            THREE.MathUtils.lerp(backLookX, sideFocusX, smoothT),
+            THREE.MathUtils.lerp(backLookY, midY, smoothT),
+            0,
+          );
+          _camPos.set(
+            THREE.MathUtils.lerp(backCamX, sideCamX, smoothT),
+            THREE.MathUtils.lerp(backCamY, sideDesiredY, smoothT),
+            THREE.MathUtils.lerp(backCamZ, sideDesiredZ, smoothT) + arcZ,
+          );
+        }
 
         if (this.shakeIntensity > 0.004) {
           _camPos.x += (Math.random() - 0.5) * this.shakeIntensity;
