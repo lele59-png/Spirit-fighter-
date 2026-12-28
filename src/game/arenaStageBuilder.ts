@@ -3,6 +3,7 @@ import { ArenaStageId } from '../types/game.ts';
 import { STAGE_HALF_X } from './fighterSim.ts';
 
 export interface ArenaStageHandles {
+  stageGroup: THREE.Group;
   eclipseDisc: THREE.Mesh | null;
   searchBeamL: THREE.Mesh | null;
   searchBeamR: THREE.Mesh | null;
@@ -311,6 +312,8 @@ export function buildArenaStage(
   maxAnisotropy: number,
   isSoftwareGl: boolean,
 ): ArenaStageHandles {
+  const stageGroup = new THREE.Group();
+  scene.add(stageGroup);
   const { map, roughnessMap } = createStageFloorTextures(stageId, maxAnisotropy);
 
   const deckGeo = new THREE.BoxGeometry(STAGE_HALF_X * 2 + 4.4, 1.2, 9.6);
@@ -323,7 +326,7 @@ export function buildArenaStage(
   const deck = new THREE.Mesh(deckGeo, deckMat);
   deck.position.set(0, -0.6, 0);
   deck.receiveShadow = true;
-  scene.add(deck);
+  stageGroup.add(deck);
 
   const flamePillars: THREE.Mesh[] = [];
   const monoliths: { mesh: THREE.Mesh; baseY: number; phase: number }[] = [];
@@ -342,7 +345,7 @@ export function buildArenaStage(
     );
     floorVoid.rotation.x = -Math.PI / 2;
     floorVoid.position.set(0, -14, -30);
-    scene.add(floorVoid);
+    stageGroup.add(floorVoid);
 
     // Front neon edge strip
     const frontStrip = new THREE.Mesh(
@@ -356,7 +359,7 @@ export function buildArenaStage(
       }),
     );
     frontStrip.position.set(0, -0.02, 4.8);
-    scene.add(frontStrip);
+    stageGroup.add(frontStrip);
 
     // Corner rooftop steel frames with cyan & magenta light bars
     const steelMat = new THREE.MeshStandardMaterial({
@@ -382,22 +385,22 @@ export function buildArenaStage(
       const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.85, 6.6, 1.3), steelMat);
       pillar.position.set(wx, 3.3, -1.6);
       pillar.castShadow = !isSoftwareGl;
-      scene.add(pillar);
+      stageGroup.add(pillar);
 
       const cap = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.3, 1.8), steelMat);
       cap.position.set(wx, 6.65, -1.6);
-      scene.add(cap);
+      stageGroup.add(cap);
 
       const base = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.55, 2.2), steelMat);
       base.position.set(wx, 0.275, -1.6);
-      scene.add(base);
+      stageGroup.add(base);
 
       const strip = new THREE.Mesh(
         new THREE.BoxGeometry(0.16, 5.8, 0.24),
         side < 0 ? wallGlowMatL : wallGlowMatR,
       );
       strip.position.set(wx - side * 0.44, 3.0, -0.95);
-      scene.add(strip);
+      stageGroup.add(strip);
       if (side < 0) wallGlowL = strip;
       else wallGlowR = strip;
     });
@@ -424,7 +427,7 @@ export function buildArenaStage(
     );
     neonSignLower.position.set(0, 9.7, 0.35);
     archGroup.add(neonSign, neonSignLower);
-    scene.add(archGroup);
+    stageGroup.add(archGroup);
 
     // Dense Night City Skyline with glowing window grids
     const winTexA = createSkyscraperWindowTexture('#38bdf8', '#f472b6');
@@ -453,7 +456,7 @@ export function buildArenaStage(
       });
       const tower = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bw * 0.78), mat);
       tower.position.set(bx, bh * 0.5 + baseOffset - 6, bz);
-      scene.add(tower);
+      stageGroup.add(tower);
 
       // Rooftop beacon
       if (idx % 3 === 0) {
@@ -462,7 +465,7 @@ export function buildArenaStage(
           new THREE.MeshBasicMaterial({ color: idx % 2 === 0 ? '#ef4444' : '#38bdf8' }),
         );
         beacon.position.set(bx, bh + baseOffset - 5.6, bz);
-        scene.add(beacon);
+        stageGroup.add(beacon);
       }
     });
 
@@ -478,7 +481,7 @@ export function buildArenaStage(
       new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.55 }),
     );
     moonGroup.add(moonDisc, moonRing);
-    scene.add(moonGroup);
+    stageGroup.add(moonGroup);
     eclipseDisc = moonRing;
 
     // Floating holographic drone beacons
@@ -495,7 +498,7 @@ export function buildArenaStage(
     ].forEach(([mx, my, mz, phase]) => {
       const m = new THREE.Mesh(new THREE.OctahedronGeometry(0.58, 0), holoMat);
       m.position.set(mx, my, mz);
-      scene.add(m);
+      stageGroup.add(m);
       monoliths.push({ mesh: m, baseY: my, phase });
     });
 
@@ -513,7 +516,7 @@ export function buildArenaStage(
     );
     searchBeamL.position.set(-9.5, 11, -13);
     searchBeamL.rotation.z = -0.24;
-    scene.add(searchBeamL);
+    stageGroup.add(searchBeamL);
 
     searchBeamR = new THREE.Mesh(
       beamGeo,
@@ -527,9 +530,10 @@ export function buildArenaStage(
     );
     searchBeamR.position.set(9.5, 11, -13);
     searchBeamR.rotation.z = 0.24;
-    scene.add(searchBeamR);
+    stageGroup.add(searchBeamR);
 
     return {
+      stageGroup,
       eclipseDisc,
       searchBeamL,
       searchBeamR,
@@ -565,7 +569,7 @@ export function buildArenaStage(
     );
     terrace.rotation.x = -Math.PI / 2;
     terrace.position.set(0, -1.35, -18);
-    scene.add(terrace);
+    stageGroup.add(terrace);
 
     const goldMat = new THREE.MeshStandardMaterial({
       color: '#d97706',
@@ -590,7 +594,7 @@ export function buildArenaStage(
       goldMat,
     );
     frontEdge.position.set(0, -0.02, 4.8);
-    scene.add(frontEdge);
+    stageGroup.add(frontEdge);
 
     // Side Carved Stone Columns with warm lantern glows
     const wallGlowMatL = new THREE.MeshStandardMaterial({
@@ -611,22 +615,22 @@ export function buildArenaStage(
       const col = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.58, 6.2, 8), crimsonWoodMat);
       col.position.set(wx, 3.1, -1.6);
       col.castShadow = !isSoftwareGl;
-      scene.add(col);
+      stageGroup.add(col);
 
       const base = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.7, 1.8), stoneMat);
       base.position.set(wx, 0.35, -1.6);
-      scene.add(base);
+      stageGroup.add(base);
 
       const eave = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.32, 2.0), stoneMat);
       eave.position.set(wx, 6.25, -1.6);
-      scene.add(eave);
+      stageGroup.add(eave);
 
       const strip = new THREE.Mesh(
         new THREE.BoxGeometry(0.28, 1.4, 0.32),
         side < 0 ? wallGlowMatL : wallGlowMatR,
       );
       strip.position.set(wx - side * 0.48, 3.9, -1.0);
-      scene.add(strip);
+      stageGroup.add(strip);
       if (side < 0) wallGlowL = strip;
       else wallGlowR = strip;
     });
@@ -655,26 +659,26 @@ export function buildArenaStage(
     const crestPlaque = new THREE.Mesh(new THREE.BoxGeometry(1.6, 2.2, 0.45), goldMat);
     crestPlaque.position.set(0, 10.15, 0.45);
     torii.add(kasagiTop, kasagiGold, nukiBeam, crestPlaque);
-    scene.add(torii);
+    stageGroup.add(torii);
 
     // Traditional Stone Lanterns (Toro) along back edge
     [-8.2, -3.6, 3.6, 8.2].forEach((lx) => {
       const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.42, 1.55, 6), stoneMat);
       stand.position.set(lx, 0.775, -5.0);
-      scene.add(stand);
+      stageGroup.add(stand);
 
       const box = new THREE.Mesh(
         new THREE.BoxGeometry(0.68, 0.65, 0.68),
         new THREE.MeshBasicMaterial({ color: '#fde047' }),
       );
       box.position.set(lx, 1.85, -5.0);
-      scene.add(box);
+      stageGroup.add(box);
       flamePillars.push(box);
 
       const roof = new THREE.Mesh(new THREE.ConeGeometry(0.82, 0.52, 4), stoneMat);
       roof.position.set(lx, 2.4, -5.0);
       roof.rotation.y = Math.PI / 4;
-      scene.add(roof);
+      stageGroup.add(roof);
     });
 
     // Golden rising harvest moon + drifting spirit rune rings
@@ -689,7 +693,7 @@ export function buildArenaStage(
       new THREE.MeshBasicMaterial({ color: '#f59e0b', transparent: true, opacity: 0.72 }),
     );
     moonGroup.add(moonCore, moonHalo);
-    scene.add(moonGroup);
+    stageGroup.add(moonGroup);
     eclipseDisc = moonHalo;
 
     // 4 Floating Golden Temple Seal Monoliths
@@ -709,7 +713,7 @@ export function buildArenaStage(
       const m = new THREE.Mesh(new THREE.OctahedronGeometry(0.75, 0), sealMat);
       m.scale.set(0.65, 1.9, 0.65);
       m.position.set(mx, my, mz);
-      scene.add(m);
+      stageGroup.add(m);
       monoliths.push({ mesh: m, baseY: my, phase });
     });
 
@@ -724,10 +728,11 @@ export function buildArenaStage(
     ].forEach(([x, z, r, h]) => {
       const m = new THREE.Mesh(new THREE.ConeGeometry(r, h, 7), hillMat);
       m.position.set(x, h * 0.4 - 2.5, z);
-      scene.add(m);
+      stageGroup.add(m);
     });
 
     return {
+      stageGroup,
       eclipseDisc,
       searchBeamL,
       searchBeamR,
@@ -764,7 +769,7 @@ export function buildArenaStage(
   const canyon = new THREE.Mesh(new THREE.PlaneGeometry(160, 130), canyonMat);
   canyon.rotation.x = -Math.PI / 2;
   canyon.position.set(0, -4.5, -20);
-  scene.add(canyon);
+  stageGroup.add(canyon);
 
   const magmaMat = new THREE.MeshBasicMaterial({
     color: '#dc2626',
@@ -774,7 +779,7 @@ export function buildArenaStage(
   lavaMesh = new THREE.Mesh(new THREE.PlaneGeometry(64, 24), magmaMat);
   lavaMesh.rotation.x = -Math.PI / 2;
   lavaMesh.position.set(0, -3.1, -13);
-  scene.add(lavaMesh);
+  stageGroup.add(lavaMesh);
 
   const trimMat = new THREE.MeshStandardMaterial({
     color: '#dc2626',
@@ -785,7 +790,7 @@ export function buildArenaStage(
   });
   const frontRail = new THREE.Mesh(new THREE.BoxGeometry(STAGE_HALF_X * 2 + 4.4, 0.1, 0.14), trimMat);
   frontRail.position.set(0, -0.02, 4.8);
-  scene.add(frontRail);
+  stageGroup.add(frontRail);
 
   const steelMat = new THREE.MeshStandardMaterial({
     color: '#201a1e',
@@ -810,18 +815,18 @@ export function buildArenaStage(
     const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.9, 6.2, 1.4), steelMat);
     pillar.position.set(wx, 3.1, -1.6);
     pillar.castShadow = !isSoftwareGl;
-    scene.add(pillar);
+    stageGroup.add(pillar);
 
     const base = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.55, 2.2), steelMat);
     base.position.set(wx, 0.275, -1.6);
-    scene.add(base);
+    stageGroup.add(base);
 
     const strip = new THREE.Mesh(
       new THREE.BoxGeometry(0.14, 5.4, 0.24),
       side < 0 ? wallGlowMatL : wallGlowMatR,
     );
     strip.position.set(wx - side * 0.46, 2.9, -0.95);
-    scene.add(strip);
+    stageGroup.add(strip);
     if (side < 0) wallGlowL = strip;
     else wallGlowR = strip;
   });
@@ -847,7 +852,7 @@ export function buildArenaStage(
   const lintelMid = new THREE.Mesh(new THREE.BoxGeometry(14.5, 0.55, 0.95), trimMat);
   lintelMid.position.set(0, 9.2, 0);
   gateGroup.add(lintelTop, lintelMid);
-  scene.add(gateGroup);
+  stageGroup.add(gateGroup);
 
   const eclipseGroup = new THREE.Group();
   eclipseGroup.position.set(0, 6.2, -16.5);
@@ -864,7 +869,7 @@ export function buildArenaStage(
     new THREE.MeshBasicMaterial({ color: '#f97316', transparent: true, opacity: 0.65 }),
   );
   eclipseGroup.add(moonCore, moonRim, moonOuter);
-  scene.add(eclipseGroup);
+  stageGroup.add(eclipseGroup);
   eclipseDisc = moonOuter;
 
   const monoMat = new THREE.MeshStandardMaterial({
@@ -883,7 +888,7 @@ export function buildArenaStage(
     const m = new THREE.Mesh(new THREE.OctahedronGeometry(0.95, 0), monoMat);
     m.scale.set(0.7, 2.2, 0.7);
     m.position.set(mx, my, mz);
-    scene.add(m);
+    stageGroup.add(m);
     monoliths.push({ mesh: m, baseY: my, phase });
   });
 
@@ -891,10 +896,10 @@ export function buildArenaStage(
   [-7.8, -3.4, 3.4, 7.8].forEach((bx) => {
     const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.56, 1.35, 6), steelMat);
     ped.position.set(bx, 0.675, -5.1);
-    scene.add(ped);
+    stageGroup.add(ped);
     const flame = new THREE.Mesh(new THREE.ConeGeometry(0.32, 1.05, 6), flameMat);
     flame.position.set(bx, 1.75, -5.1);
-    scene.add(flame);
+    stageGroup.add(flame);
     flamePillars.push(flame);
   });
 
@@ -911,7 +916,7 @@ export function buildArenaStage(
   );
   searchBeamL.position.set(-8.5, 11, -13);
   searchBeamL.rotation.z = -0.25;
-  scene.add(searchBeamL);
+  stageGroup.add(searchBeamL);
 
   searchBeamR = new THREE.Mesh(
     beamGeo,
@@ -925,7 +930,7 @@ export function buildArenaStage(
   );
   searchBeamR.position.set(8.5, 11, -13);
   searchBeamR.rotation.z = 0.25;
-  scene.add(searchBeamR);
+  stageGroup.add(searchBeamR);
 
   const peakMat = new THREE.MeshStandardMaterial({ color: '#1b0d0e', roughness: 0.95 });
   [
@@ -938,10 +943,11 @@ export function buildArenaStage(
     const cone = new THREE.Mesh(new THREE.ConeGeometry(r, h, 5), peakMat);
     cone.position.set(x, h * 0.42 - 4, z);
     cone.rotation.y = x * 0.2;
-    scene.add(cone);
+    stageGroup.add(cone);
   });
 
   return {
+    stageGroup,
     eclipseDisc,
     searchBeamL,
     searchBeamR,

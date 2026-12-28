@@ -319,6 +319,115 @@
   animation: rage-arena-shake 0.42s ease-out;
 }
 
+@keyframes wall-shatter-flash {
+  0% {
+    opacity: 0;
+  }
+  8% {
+    opacity: 0.96;
+  }
+  32% {
+    opacity: 0.55;
+  }
+  58% {
+    opacity: 0.25;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes wall-shatter-crack {
+  0% {
+    opacity: 0;
+    transform: scale(1.18);
+  }
+  14% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  75% {
+    opacity: 0.85;
+    transform: scale(1.03);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.1);
+  }
+}
+
+@keyframes wall-shard-fly {
+  0% {
+    opacity: 0;
+    transform: translate3d(-15%, 10%, 0) scale(0.55) rotate(-18deg);
+  }
+  20% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(135%, -35%, 0) scale(1.45) rotate(32deg);
+  }
+}
+
+@keyframes wall-wipe-curtain {
+  0% {
+    opacity: 0;
+    transform: scaleX(0.06);
+  }
+  34% {
+    opacity: 0.88;
+    transform: scaleX(1.05);
+  }
+  60% {
+    opacity: 0.65;
+    transform: scaleX(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scaleX(1.12);
+  }
+}
+
+@keyframes wall-banner-crush {
+  0% {
+    opacity: 0;
+    transform: scale(1.55) skewX(-14deg);
+  }
+  16% {
+    opacity: 1;
+    transform: scale(0.94) skewX(-14deg);
+  }
+  78% {
+    opacity: 1;
+    transform: scale(1.02) skewX(-14deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.12) translate3d(0, -14px, 0) skewX(-14deg);
+  }
+}
+
+.animate-wall-flash {
+  animation: wall-shatter-flash 1.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-wall-crack {
+  animation: wall-shatter-crack 1.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-wall-shard {
+  animation: wall-shard-fly 0.78s cubic-bezier(0.12, 0.85, 0.25, 1) forwards;
+}
+
+.animate-wall-curtain {
+  animation: wall-wipe-curtain 1.35s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-wall-banner {
+  animation: wall-banner-crush 1.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-ritual-ring,
   .animate-ritual-scene,
@@ -331,8 +440,14 @@
   .animate-rage-ring,
   .animate-rage-slash,
   .animate-rage-banner,
-  .animate-rage-shake {
+  .animate-rage-shake,
+  .animate-wall-flash,
+  .animate-wall-crack,
+  .animate-wall-shard,
+  .animate-wall-curtain,
+  .animate-wall-banner {
     animation: none;
   }
 }
+
 

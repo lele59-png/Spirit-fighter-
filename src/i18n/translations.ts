@@ -27,6 +27,8 @@ export interface UITranslations {
   modeTrainingDesc: string;
   modeBossTraining: string;
   modeBossTrainingDesc: string;
+  modeRpg: string;
+  modeRpgDesc: string;
   playOffline: string;
   playMultiplayer: string;
   coinsLabel: string;
@@ -130,6 +132,8 @@ export const TRANSLATIONS: Record<AppLanguage, UITranslations> = {
     modeTrainingDesc: 'Uji kombo Tumbuk/Tendang, Parry, Wall-Splat & Rage Art tanpa had',
     modeBossTraining: 'Latihan Boss',
     modeBossTrainingDesc: 'Uji kombo Roh Penjaga & Rage Art menentang Boss Mega berkuasa tinggi',
+    modeRpg: 'Mod RPG Dunia',
+    modeRpgDesc: 'Kamera dari atas · Peta besar, gelombang musuh makin ramai & tembus dinding ke zon baru',
     playOffline: 'Lawan CPU (AI 1v1)',
     playMultiplayer: 'Mode Multiplayer (2P)',
     coinsLabel: 'Syiling',
@@ -231,6 +235,8 @@ export const TRANSLATIONS: Record<AppLanguage, UITranslations> = {
     modeTrainingDesc: 'Test Combos, Juggles, Parries & Rage Art infinitely',
     modeBossTraining: 'Boss Training',
     modeBossTrainingDesc: 'Test Guardian Spirit combos & Rage Art against a towering Mega Boss',
+    modeRpg: 'World RPG Mode',
+    modeRpgDesc: 'Top-down camera · Large world, escalating enemy hordes & shatter walls into new biomes',
     playOffline: 'Versus CPU (AI 1v1)',
     playMultiplayer: 'Multiplayer Mode (2P)',
     coinsLabel: 'Coins',
@@ -332,6 +338,8 @@ export const TRANSLATIONS: Record<AppLanguage, UITranslations> = {
     modeTrainingDesc: 'Latih Kombo, Juggle, Parry & Rage Art tanpa batas',
     modeBossTraining: 'Latihan Boss',
     modeBossTrainingDesc: 'Uji kombo Roh Penjaga & Rage Art melawan Boss Mega super kuat',
+    modeRpg: 'Mode RPG Dunia',
+    modeRpgDesc: 'Kamera dari atas · Peta luas, musuh makin banyak & hancur dinding pindah zona baru',
     playOffline: 'Lawan CPU (AI 1v1)',
     playMultiplayer: 'Mode Multiplayer (2P)',
     coinsLabel: 'Coin',
@@ -433,6 +441,8 @@ export const TRANSLATIONS: Record<AppLanguage, UITranslations> = {
     modeTrainingDesc: 'コンボ・パリィ・レイジアーツ練習モード',
     modeBossTraining: 'ボス練習',
     modeBossTrainingDesc: '超強化メガボス相手に守護霊コンボとレイジアーツをテスト',
+    modeRpg: 'RPGワールド',
+    modeRpgDesc: '見下ろし視点・広大なマップで増加する敵を倒し壁を破壊して新エリアへ進行',
     playOffline: 'CPU対戦 (AI 1v1)',
     playMultiplayer: 'マルチプレイ (2P)',
     coinsLabel: 'コイン',

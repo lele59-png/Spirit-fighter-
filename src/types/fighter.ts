@@ -1,4 +1,4 @@
-import { GameMode, SpiritId } from './game.ts';
+import { ArenaStageId, GameMode, SpiritId } from './game.ts';
 
 export type FighterAction =
   | 'idle'
@@ -31,6 +31,8 @@ export type FighterAction =
   | 'special2'
   | 'rage_art'
   | 'team_combo'
+  | 'finisher_exec'
+  | 'finisher_victim'
   | 'hitstun'
   | 'hitstun_crouch'
   | 'launched'
@@ -52,6 +54,7 @@ export interface FighterInput {
   special2?: boolean;
   rageArt?: boolean;
   teamCombo?: boolean;
+  finisher?: boolean;
   airCombo?: boolean;
   dash?: 'fwd' | 'back' | 'auto' | null;
 }
@@ -94,7 +97,7 @@ export interface FighterSimEntity {
   airJumpsLeft: number;
   airDashUsed: boolean;
   justLanded: number; // Seconds remaining of landing compression rebound
-  comboBuffer: 'punch' | 'kick' | 'air_combo' | 'special1' | 'special2' | 'dash' | 'team_combo' | null;
+  comboBuffer: 'punch' | 'kick' | 'air_combo' | 'special1' | 'special2' | 'dash' | 'team_combo' | 'finisher' | null;
   comboBufferTimer: number;
   comboHits: number;
   comboDamage: number;
@@ -116,6 +119,7 @@ export interface FighterSimEntity {
   specialCharges: number;
   maxSpecialCharges: number;
   pendingSpecial: 'special1' | 'special2' | null;
+  finisherUsed: boolean;
 }
 
 export interface AlliedSpiritFormationUnit {
@@ -162,7 +166,9 @@ export type FightCalloutKind =
   | 'rage_art'
   | 'special_ready'
   | 'team_combo'
+  | 'finisher'
   | 'next_challenger'
+  | 'stage_transition'
   | 'time_over';
 
 export interface FightCallout {
@@ -201,6 +207,29 @@ export interface FightProjectile {
   hit: boolean;
 }
 
+export interface FinisherDialogueLine {
+  speaker: 'attacker' | 'victim';
+  speakerName: string;
+  spiritId: SpiritId;
+  spiritLevel: number;
+  text: string;
+}
+
+export interface FinisherCutsceneState {
+  id: number;
+  attackerId: 'p1' | 'p2';
+  victimId: 'p1' | 'p2';
+  attackerSpiritId: SpiritId;
+  victimSpiritId: SpiritId;
+  moveName: string;
+  timer: number;
+  duration: number;
+  stage: 'clash_talk' | 'barrage' | 'climax_impact';
+  dialogues: FinisherDialogueLine[];
+  activeDialogueIdx: number;
+  impactApplied: boolean;
+}
+
 export interface FightSnapshot {
   mode: GameMode;
   phase: FightPhase;
@@ -217,6 +246,19 @@ export interface FightSnapshot {
     spiritLevel: number;
     powerScale: number;
   } | null;
+  arenaId?: ArenaStageId;
+  wallHealthL?: number;
+  wallHealthR?: number;
+  stageTransition?: {
+    id: number;
+    dir: 1 | -1;
+    fromArenaId: ArenaStageId;
+    toArenaId: ArenaStageId;
+    victimId: 'p1' | 'p2';
+    timer: number;
+    duration: number;
+  } | null;
+  finisherCutscene?: FinisherCutsceneState | null;
   roundTimer: number; // 99 -> 0
   elapsedSec: number;
   hitStopTimer: number;

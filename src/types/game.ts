@@ -1,5 +1,5 @@
 export type SpiritId = 'guruh' | 'bayang' | 'bara' | 'benteng' | 'panah';
-export type GameMode = 'arcade' | 'ranked' | 'classic' | 'training' | 'boss_training';
+export type GameMode = 'arcade' | 'ranked' | 'classic' | 'training' | 'boss_training' | 'rpg';
 export type ConnectionMode = 'offline' | 'multiplayer' | 'online';
 export type TeamSide = 'blue' | 'red';
 export type LaneId = 'top' | 'mid' | 'bot';
@@ -57,11 +57,15 @@ export interface DuelAudioEvent {
     | 'block'
     | 'parry'
     | 'summonCry'
+    | 'airComboCry'
+    | 'wallCrash'
     | 'specialReady'
     | 'specialUnleash'
     | 'rageStart'
     | 'rageImpact'
     | 'teamComboStart'
+    | 'finisherStart'
+    | 'finisherImpact'
     | 'ko'
     | 'callout';
   subKind?: string;
@@ -71,6 +75,10 @@ export interface DuelAudioEvent {
   slot?: 1 | 2 | 3;
   isPlayer?: boolean;
   hitCount?: number;
+  comboStep?: number;
+  isAirborne?: boolean;
+  airStep?: number;
+  isStageBreak?: boolean;
 }
 
 export type SkillKind = 'rush' | 'dash_slam' | 'aoe_burst' | 'projectile' | 'shield_aura' | 'snipe_beam';

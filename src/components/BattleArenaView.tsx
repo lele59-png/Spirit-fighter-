@@ -10,6 +10,7 @@ import {
   Play,
   Shield,
   ShieldAlert,
+  Skull,
   Sparkles,
   Swords,
   Users,
@@ -246,23 +247,46 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
       if (ev.kind === 'hit') {
         const spId = ev.spiritId || 'guruh';
         if (ev.subKind === 'wall') {
-          soundSynth.playWallSplat();
           vibrateHit([65, 20, 95]);
           triggerHitFx('HANCUR!', '#ef4444', true);
         } else if (ev.subKind === 'counter') {
-          soundSynth.playCriticalHit();
+          soundSynth.playVariedHit({
+            variant: 'counter',
+            spiritId: spId,
+            comboStep: ev.comboStep,
+            isAirborne: ev.isAirborne,
+            airStep: ev.airStep,
+          });
           vibrateHit([50, 18, 80]);
           triggerHitFx('COUNTER!', '#f59e0b', true);
         } else if (ev.subKind === 'launcher') {
-          soundSynth.playSkillExplosion('dash_slam', spId);
+          soundSynth.playVariedHit({
+            variant: 'launcher',
+            spiritId: spId,
+            comboStep: ev.comboStep,
+            isAirborne: true,
+            airStep: ev.airStep,
+          });
           vibrateHit([48, 18, 72]);
           triggerHitFx('LAMBUNG!', '#fb923c', true);
         } else if (ev.subKind === 'heavy') {
-          soundSynth.playBasicHit(true);
+          soundSynth.playVariedHit({
+            variant: 'heavy',
+            spiritId: spId,
+            comboStep: ev.comboStep,
+            isAirborne: ev.isAirborne,
+            airStep: ev.airStep,
+          });
           vibrateHit([45, 18, 68]);
           triggerHitFx('KRITIKAL!', '#facc15', true);
         } else {
-          soundSynth.playBasicHit(false);
+          soundSynth.playVariedHit({
+            variant: 'light',
+            spiritId: spId,
+            comboStep: ev.comboStep,
+            isAirborne: ev.isAirborne,
+            airStep: ev.airStep,
+          });
           vibrateHit(32);
           triggerHitFx('KENA!', '#ffffff', false);
         }
@@ -276,6 +300,11 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
         triggerHitFx('PARRY!!', '#22d3ee', true);
       } else if (ev.kind === 'summonCry' && ev.spiritId) {
         soundSynth.playSpiritSummonCry(ev.spiritId, ev.intensity ?? 0.9, Boolean(ev.isEnemy));
+      } else if (ev.kind === 'airComboCry' && ev.spiritId) {
+        soundSynth.playAirComboStandCry(ev.spiritId, ev.airStep ?? 1, Boolean(ev.isEnemy));
+      } else if (ev.kind === 'wallCrash') {
+        soundSynth.playWallCrashVariant(ev.spiritId, Boolean(ev.isStageBreak), Boolean(ev.isEnemy));
+        vibrateHit(ev.isStageBreak ? [95, 25, 120] : [65, 20, 95]);
       } else if (ev.kind === 'specialReady' && ev.spiritId) {
         soundSynth.playSpecialReadyStinger(ev.spiritId);
       } else if (ev.kind === 'specialUnleash' && ev.spiritId) {
@@ -304,6 +333,17 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
         soundSynth.playTeamComboAssault(ev.spiritId);
         vibrateHit([55, 20, 55, 20, 95]);
         triggerHitFx('ORA!! 5v5', '#e879f9', true);
+      } else if (ev.kind === 'finisherStart' && ev.spiritId) {
+        soundSynth.playUltimateBlast(ev.spiritId);
+        soundSynth.playSpecialReadyStinger(ev.spiritId);
+        vibrateHit([75, 25, 95]);
+        triggerHitFx('PENGHABISAN!', '#f43f5e', true);
+      } else if (ev.kind === 'finisherImpact' && ev.spiritId) {
+        soundSynth.playUltimateImpact(ev.spiritId, 5, 1.25);
+        soundSynth.playUltimateExplosion(ev.spiritId, 1.25);
+        vibrateHit([110, 30, 85, 30, 145]);
+        triggerHitFx('PENGHABISAN!!', '#facc15', true);
+        triggerRageScreenFx('impact', ev.spiritId, Boolean(ev.isEnemy));
       } else if (ev.kind === 'ko') {
         soundSynth.playKoImpact();
         vibrateHit([120, 40, 140]);
@@ -355,7 +395,7 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
             for (let i = 0; i < events.length; i++) {
               playEventAudio(events[i]);
             }
-            const sig = `${st.phase}|${st.round}|${st.winner}|${st.p1.hp}|${st.p2.hp}|${st.p1.comboHits}|${st.p2.comboHits}|${st.p1.specialCharges}|${st.p2.specialCharges}|${st.p1.airComboStep}|${st.callouts.length}|${st.alliedStands.length}|${st.slowMoScale < 0.72 ? 1 : 0}`;
+            const sig = `${st.phase}|${st.round}|${st.winner}|${st.p1.hp}|${st.p2.hp}|${st.p1.comboHits}|${st.p2.comboHits}|${st.p1.specialCharges}|${st.p2.specialCharges}|${st.p1.airComboStep}|${st.p1.finisherUsed ? 1 : 0}|${st.p2.finisherUsed ? 1 : 0}|${st.callouts.length}|${st.alliedStands.length}|${st.finisherCutscene?.id ?? 0}|${st.finisherCutscene?.activeDialogueIdx ?? -1}|${st.finisherCutscene?.stage ?? ''}|${st.slowMoScale < 0.72 ? 1 : 0}`;
             if (sig !== lastSig || hudTick >= 0.055) {
               hudTick = 0;
               lastSig = sig;
@@ -366,6 +406,9 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
                 callouts: st.callouts.length > 0 ? [...st.callouts] : st.callouts,
                 alliedStands: st.alliedStands.length > 0 ? [...st.alliedStands] : st.alliedStands,
                 mangaFx: st.mangaFx ? { ...st.mangaFx } : null,
+                finisherCutscene: st.finisherCutscene
+                  ? { ...st.finisherCutscene, dialogues: st.finisherCutscene.dialogues }
+                  : null,
               });
             }
           } else if (msg.type === 'duel:opponent_left') {
@@ -433,6 +476,7 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
             taps.special2 ||
             taps.rageArt ||
             taps.teamCombo ||
+            taps.finisher ||
             taps.dash,
         );
         const block = blockHeldRef.current || Boolean(keys.KeyL || keys.ShiftLeft);
@@ -495,11 +539,16 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
       },
       isMultiplayer ? p2SpiritOverride : undefined,
       {
-        onHit: (kind, spiritId) => playEventAudio({ kind: 'hit', subKind: kind, spiritId }),
+        onHit: (kind, spiritId, comboStep, isAirborne, airStep) =>
+          playEventAudio({ kind: 'hit', subKind: kind, spiritId, comboStep, isAirborne, airStep }),
         onBlock: () => playEventAudio({ kind: 'block' }),
         onParry: () => playEventAudio({ kind: 'parry' }),
         onSummonCry: (spiritId, isEnemy, intensity) =>
           playEventAudio({ kind: 'summonCry', spiritId, isEnemy, intensity }),
+        onAirComboCry: (spiritId, airStep, isEnemy) =>
+          playEventAudio({ kind: 'airComboCry', spiritId, airStep, isEnemy }),
+        onWallCrash: (spiritId, isStageBreak, isEnemy) =>
+          playEventAudio({ kind: 'wallCrash', spiritId, isStageBreak, isEnemy }),
         onSpecialReady: (spiritId) => playEventAudio({ kind: 'specialReady', spiritId }),
         onSpecialUnleash: (slot, spiritId, isPlayer) =>
           playEventAudio({ kind: 'specialUnleash', slot, spiritId, isPlayer }),
@@ -509,11 +558,16 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
           playEventAudio({ kind: 'rageImpact', spiritId, hitCount }),
         onTeamComboStart: (leadSpiritId) =>
           playEventAudio({ kind: 'teamComboStart', spiritId: leadSpiritId }),
+        onFinisherStart: (spiritId, isEnemy) =>
+          playEventAudio({ kind: 'finisherStart', spiritId, isEnemy }),
+        onFinisherImpact: (spiritId, isEnemy) =>
+          playEventAudio({ kind: 'finisherImpact', spiritId, isEnemy }),
         onKo: () => playEventAudio({ kind: 'ko' }),
         onCallout: (kind) => playEventAudio({ kind: 'callout', subKind: kind }),
       },
       botDifficulty,
       isMultiplayer,
+      arenaId,
     );
     engineRef.current = engine;
     renderer.updateSnapshot(engine.state);
@@ -582,7 +636,7 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
         rendererRef.current?.updateSnapshot(st);
 
         hudTick += dt;
-        const sig = `${st.phase}|${st.round}|${st.winner}|${st.stageNumber}|${st.p1.hp}|${st.p2.hp}|${st.p1.comboHits}|${st.p2.comboHits}|${st.p1.specialCharges}|${st.p2.specialCharges}|${st.p1.airComboStep}|${st.p1.y > 0.35 || st.p2.y > 0.35 ? 1 : 0}|${st.callouts.length}|${st.mangaFx?.id ?? 0}|${st.cinematicBanner?.moveName ?? ''}|${st.alliedStands.length}|${st.slowMoScale < 0.72 ? 1 : 0}`;
+        const sig = `${st.phase}|${st.round}|${st.winner}|${st.stageNumber}|${st.arenaId}|${st.stageTransition?.toArenaId ?? ''}|${st.p1.hp}|${st.p2.hp}|${st.p1.comboHits}|${st.p2.comboHits}|${st.p1.specialCharges}|${st.p2.specialCharges}|${st.p1.airComboStep}|${st.p1.finisherUsed ? 1 : 0}|${st.p2.finisherUsed ? 1 : 0}|${st.p1.y > 0.35 || st.p2.y > 0.35 ? 1 : 0}|${st.callouts.length}|${st.mangaFx?.id ?? 0}|${st.cinematicBanner?.moveName ?? ''}|${st.alliedStands.length}|${st.finisherCutscene?.id ?? 0}|${st.finisherCutscene?.activeDialogueIdx ?? -1}|${st.finisherCutscene?.stage ?? ''}|${st.slowMoScale < 0.72 ? 1 : 0}`;
         const discreteChanged = sig !== lastSig;
 
         if (discreteChanged || hudTick >= 0.066) {
@@ -595,6 +649,9 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
             callouts: st.callouts.length > 0 ? [...st.callouts] : st.callouts,
             alliedStands: st.alliedStands.length > 0 ? [...st.alliedStands] : st.alliedStands,
             mangaFx: st.mangaFx ? { ...st.mangaFx } : null,
+            finisherCutscene: st.finisherCutscene
+              ? { ...st.finisherCutscene, dialogues: st.finisherCutscene.dialogues }
+              : null,
           });
         }
       }
@@ -683,6 +740,8 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
         pendingTapRef.current.rageArt = true;
       } else if (e.code === 'KeyT' || e.code === 'Digit4') {
         pendingTapRef.current.teamCombo = true;
+      } else if (e.code === 'KeyG' || e.code === 'Digit5') {
+        pendingTapRef.current.finisher = true;
       } else if (e.code === 'KeyQ') {
         pendingTapRef.current.dash = 'back';
       } else if (e.code === 'KeyE') {
@@ -701,6 +760,8 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
         p2PendingTapRef.current.rageArt = true;
       } else if (isMultiplayer && (e.code === 'BracketRight' || e.code === 'Numpad7')) {
         p2PendingTapRef.current.teamCombo = true;
+      } else if (isMultiplayer && (e.code === 'Equal' || e.code === 'Numpad9')) {
+        p2PendingTapRef.current.finisher = true;
       } else if (isMultiplayer && (e.code === 'Period' || e.code === 'Numpad0')) {
         p2PendingTapRef.current.dash = 'auto';
       }
@@ -804,6 +865,28 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
   const isBossTraining = mode === 'boss_training';
   const p1TeamPct = p1 ? Math.min(100, Math.round(p1.teamGauge)) : 0;
   const p1TeamReady = Boolean(p1 && (isPractice || p1.teamGauge >= 100));
+  const p1FinisherReady = Boolean(
+    p1 &&
+      p2 &&
+      snapshot?.phase === 'fight' &&
+      !snapshot?.finisherCutscene &&
+      !snapshot?.stageTransition &&
+      !p1.finisherUsed &&
+      p1.action !== 'ko' &&
+      p2.action !== 'ko' &&
+      (p1HpPct <= 30 || p2HpPct <= 30),
+  );
+  const p2FinisherReady = Boolean(
+    p1 &&
+      p2 &&
+      snapshot?.phase === 'fight' &&
+      !snapshot?.finisherCutscene &&
+      !snapshot?.stageTransition &&
+      !p2.finisherUsed &&
+      p1.action !== 'ko' &&
+      p2.action !== 'ko' &&
+      (p1HpPct <= 30 || p2HpPct <= 30),
+  );
   const p1SpecialLocked = Boolean(!isPractice && p1 && p1.specialCharges <= 0);
   const p1MaxSpecial = p1?.maxSpecialCharges || 3;
   const p2MaxSpecial = p2?.maxSpecialCharges || 3;
@@ -816,11 +899,25 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
   return (
     <div
       className={`relative h-full w-full overflow-hidden bg-[#07050a] ${
-        rageScreenFx?.phase === 'impact' ? 'animate-rage-shake' : ''
+        rageScreenFx?.phase === 'impact' || snapshot?.stageTransition ? 'animate-rage-shake' : ''
       }`}
     >
       {/* Isolated 3D WebGL Arena Canvas */}
       <div ref={canvasHostRef} className="absolute inset-0 h-full w-full" />
+
+      {/* Cinematic Letterbox & Time-Dilation Vignette during Ultimate / Rage Slow-Motion */}
+      {(snapshot?.slowMoScale ?? 1) < 0.72 && (
+        <div className="pointer-events-none absolute inset-0 z-12 flex flex-col justify-between transition-opacity duration-150">
+          <div className="h-7 sm:h-10 w-full bg-gradient-to-b from-black via-black/85 to-transparent" />
+          <div
+            className="flex-1"
+            style={{
+              boxShadow: 'inset 0 0 75px rgba(56,189,248,0.28)',
+            }}
+          />
+          <div className="h-7 sm:h-10 w-full bg-gradient-to-t from-black via-black/85 to-transparent" />
+        </div>
+      )}
 
       {/* Dramatic Full-Screen Ultimate (Rage Art) Visual Explosion Overlay */}
       {rageScreenFx && (
@@ -1068,11 +1165,11 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
               </span>
             )}
             <span className="text-zinc-600">·</span>
-            <span className="text-zinc-300">{ARENA_STAGE_MAP[arenaId].shortName}</span>
+            <span className="text-zinc-300">{ARENA_STAGE_MAP[snapshot?.arenaId || arenaId].shortName}</span>
           </div>
           {(snapshot?.slowMoScale ?? 1) < 0.72 && (
-            <div className="mt-0.5 rounded border border-amber-400/80 bg-black/85 px-1.5 py-0.5 font-display text-[8px] font-bold uppercase tracking-[0.22em] text-amber-300">
-              SLOW-MO
+            <div className="mt-0.5 rounded border border-amber-300/90 bg-black/90 px-2 py-0.5 font-display text-[8px] sm:text-[9px] font-bold uppercase tracking-[0.22em] text-amber-300 shadow-[0_0_12px_rgba(251,191,36,0.5)]">
+              GERAK PERLAHAN · SINEMATIK
             </div>
           )}
           <div className="pointer-events-auto mt-1 flex items-center gap-1">
@@ -1270,6 +1367,8 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
       {latestCallout &&
         !snapshot?.cinematicBanner &&
         !snapshot?.mangaFx &&
+        !snapshot?.stageTransition &&
+        !snapshot?.finisherCutscene &&
         snapshot?.phase !== 'next_challenger' && (
           <div className="pointer-events-none absolute inset-x-0 top-[15%] z-20 flex flex-col items-center justify-center">
             <div
@@ -1280,13 +1379,15 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
                 className={`font-display text-xl sm:text-3xl font-bold uppercase tracking-wider drop-shadow-[0_3px_14px_rgba(0,0,0,0.95)] ${
                   latestCallout.kind === 'ko' || latestCallout.kind === 'wall_splat'
                     ? 'text-red-500'
-                    : latestCallout.kind === 'parry' || latestCallout.kind === 'perfect'
+                    : latestCallout.kind === 'stage_transition'
                       ? 'text-amber-300'
-                      : latestCallout.kind === 'special_ready'
-                        ? 'text-purple-300'
-                        : latestCallout.kind === 'counter'
-                          ? 'text-orange-400'
-                          : 'text-white'
+                      : latestCallout.kind === 'parry' || latestCallout.kind === 'perfect'
+                        ? 'text-amber-300'
+                        : latestCallout.kind === 'special_ready'
+                          ? 'text-purple-300'
+                          : latestCallout.kind === 'counter'
+                            ? 'text-orange-400'
+                            : 'text-white'
                 }`}
               >
                 {latestCallout.title}
@@ -1299,6 +1400,73 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
             </div>
           </div>
         )}
+
+      {/* Dramatic Destructible Wall Shatter -> Arena Transition Overlay */}
+      {snapshot?.stageTransition && (
+        <div
+          key={snapshot.stageTransition.id}
+          className="pointer-events-none absolute inset-0 z-30 overflow-hidden"
+        >
+          {/* Impact Flash radiating from shattered wall edge */}
+          <div
+            className="animate-wall-flash absolute inset-0"
+            style={{
+              background:
+                snapshot.stageTransition.dir < 0
+                  ? 'radial-gradient(circle at 12% 52%, #ffffff 0%, #fef08a 24%, rgba(249,115,22,0.72) 60%, transparent 100%)'
+                  : 'radial-gradient(circle at 88% 52%, #ffffff 0%, #fef08a 24%, rgba(249,115,22,0.72) 60%, transparent 100%)',
+            }}
+          />
+          {/* Cinematic Transition Curtain */}
+          <div
+            className="animate-wall-curtain absolute inset-0"
+            style={{
+              background:
+                'linear-gradient(90deg, rgba(10,5,12,0.92) 0%, rgba(154,52,18,0.42) 50%, rgba(10,5,12,0.92) 100%)',
+            }}
+          />
+          {/* Shattered Fissure Crack SVG centered on impact wall side */}
+          <svg
+            viewBox="0 0 1000 600"
+            preserveAspectRatio="none"
+            className="animate-wall-crack absolute inset-0 h-full w-full opacity-90"
+            style={{
+              transform: snapshot.stageTransition.dir < 0 ? 'scaleX(-1)' : undefined,
+            }}
+          >
+            <g stroke="#fde047" strokeWidth="4" fill="none" strokeLinecap="round">
+              <polyline points="940,300 790,260 660,180 510,140 360,65" />
+              <polyline points="940,300 760,335 610,415 440,460 280,545" />
+              <polyline points="940,300 720,295 530,315 350,275" />
+              <polyline points="660,180 620,90 540,30" />
+              <polyline points="610,415 585,510 510,575" />
+            </g>
+          </svg>
+          {/* Flying Shatter Shards */}
+          {[0, 1, 2, 3, 4].map((idx) => (
+            <div
+              key={idx}
+              className="animate-wall-shard absolute h-4 w-32 sm:w-48 bg-gradient-to-r from-amber-200 via-orange-500 to-transparent shadow-[0_0_18px_#f97316]"
+              style={{
+                top: `${18 + idx * 14}%`,
+                left: '-12%',
+                animationDelay: `${idx * 40}ms`,
+              }}
+            />
+          ))}
+          {/* Slam Banner */}
+          <div className="absolute inset-x-0 top-[20%] flex flex-col items-center justify-center">
+            <div className="animate-wall-banner border-y-2 border-amber-300 bg-black/92 px-10 py-3 text-center shadow-[0_0_45px_rgba(249,115,22,0.75)]">
+              <div className="font-display text-2xl sm:text-5xl font-bold uppercase tracking-[0.18em] text-amber-300 drop-shadow-[0_4px_16px_rgba(234,88,12,0.95)]">
+                TEMBUS DINDING!
+              </div>
+              <div className="mt-1 text-xs sm:text-sm font-bold uppercase tracking-[0.24em] text-white">
+                PINDAH KE {ARENA_STAGE_MAP[snapshot.stageTransition.toArenaId].shortName.toUpperCase()}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* One By One Next Challenger Transition Card */}
       {snapshot?.phase === 'next_challenger' && snapshot.nextChallengerBanner && (
@@ -1337,6 +1505,102 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
           <div className="h-10 sm:h-14 w-full bg-black/95" />
         </div>
       )}
+
+      {/* Dramatic Finisher Cutscene + Multi-Turn Spirit Dialogue Overlay */}
+      {snapshot?.finisherCutscene && (() => {
+        const fc = snapshot.finisherCutscene;
+        const activeLine = fc.dialogues[fc.activeDialogueIdx] || fc.dialogues[0];
+        const stageLabel =
+          fc.stage === 'clash_talk'
+            ? 'KONFRONTASI AKHIR'
+            : fc.stage === 'barrage'
+              ? 'SERBUAN ROH PENJAGA!'
+              : 'PUKULAN PENGHABISAN!!';
+        const isVictimSpeaking = activeLine?.speaker === 'victim';
+        const accentBorder = isVictimSpeaking ? 'border-rose-500' : 'border-amber-400';
+        const accentBadge = isVictimSpeaking
+          ? 'bg-rose-600/90 text-white'
+          : 'bg-amber-400 text-black';
+
+        return (
+          <div
+            key={fc.id}
+            className="pointer-events-none absolute inset-0 z-30 flex flex-col justify-between"
+          >
+            {/* Cinematic Top Letterbox + Finisher Move Title */}
+            <div className="flex flex-col items-center bg-gradient-to-b from-black via-black/90 to-transparent pt-2 sm:pt-3 pb-5 px-4">
+              <div className="flex items-center gap-2 rounded-full border border-rose-500/80 bg-black/85 px-3 py-0.5 shadow-[0_0_24px_rgba(244,63,94,0.65)]">
+                <Skull className="h-3.5 w-3.5 text-rose-400" />
+                <span className="font-display text-[10px] sm:text-xs font-bold uppercase tracking-[0.22em] text-amber-300">
+                  KOMBO PENGHABISAN · {stageLabel}
+                </span>
+              </div>
+              <div className="mt-1 font-display text-lg sm:text-2xl font-bold uppercase tracking-[0.16em] text-white drop-shadow-[0_3px_12px_rgba(244,63,94,0.9)]">
+                {fc.moveName}
+              </div>
+            </div>
+
+            {/* Cinematic Bottom Letterbox + Sequential Fighter/Spirit Dialogue Card */}
+            {activeLine && (
+              <div className="bg-gradient-to-t from-black via-black/92 to-transparent px-3 sm:px-8 pb-4 sm:pb-7 pt-6">
+                <div
+                  key={`${fc.id}-${fc.activeDialogueIdx}`}
+                  className={`mx-auto flex w-full max-w-2xl items-center gap-3 sm:gap-4 rounded-xl border-2 ${accentBorder} bg-[#0e060b]/92 px-3 py-2.5 sm:px-5 sm:py-3.5 shadow-[0_8px_36px_rgba(0,0,0,0.92)] ${
+                    isVictimSpeaking ? 'flex-row-reverse text-right' : 'text-left'
+                  }`}
+                >
+                  <div
+                    className={`relative h-14 w-14 sm:h-18 sm:w-18 shrink-0 overflow-hidden rounded-lg border-2 ${accentBorder} bg-black shadow-lg`}
+                  >
+                    <SpiritFacePortrait
+                      spiritId={activeLine.spiritId}
+                      level={activeLine.spiritLevel}
+                      className="h-full w-full"
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className={`flex items-center gap-2 ${
+                        isVictimSpeaking ? 'justify-end' : 'justify-start'
+                      }`}
+                    >
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-display text-[9px] sm:text-[10px] font-bold uppercase tracking-wider ${accentBadge}`}
+                      >
+                        {isVictimSpeaking ? 'LAWAN' : 'PENYERANG'}
+                      </span>
+                      <span className="truncate font-display text-xs sm:text-sm font-bold uppercase tracking-wider text-amber-200">
+                        {activeLine.speakerName}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-sm sm:text-lg font-bold leading-snug text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
+                      “{activeLine.text}”
+                    </p>
+                    <div
+                      className={`mt-2 flex items-center gap-1.5 ${
+                        isVictimSpeaking ? 'justify-end' : 'justify-start'
+                      }`}
+                    >
+                      {fc.dialogues.map((_, idx) => (
+                        <span
+                          key={idx}
+                          className={`h-1.5 rounded-full transition-all ${
+                            idx === fc.activeDialogueIdx
+                              ? 'w-7 bg-amber-300'
+                              : idx < fc.activeDialogueIdx
+                                ? 'w-3 bg-rose-400/80'
+                                : 'w-3 bg-zinc-700'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Compact Corner Skill Toast (ZERO full-screen overlay or speedlines — fight stays 100% open!) */}
       {(snapshot?.mangaFx || snapshot?.cinematicBanner) && (() => {
@@ -1435,10 +1699,12 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
         </div>
       )}
 
-      {/* Customizable Draggable Fighting Controls HUD Layer */}
+      {/* Customizable Draggable Fighting Controls HUD Layer (hidden cleanly during Finisher Cutscene) */}
       <div
         ref={hudLayerRef}
-        className="pointer-events-none absolute inset-0 z-20"
+        className={`pointer-events-none absolute inset-0 z-20 transition-opacity duration-200 ${
+          snapshot?.finisherCutscene && !hudEditMode ? 'opacity-0 pointer-events-none' : ''
+        }`}
         onPointerMove={moveControlDrag}
         onPointerUp={endControlDrag}
         onPointerCancel={endControlDrag}
@@ -1785,6 +2051,44 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
           </button>
         </div>
 
+        {/* SPECIAL FINISHER COMBO (Penghabisan — unlocks ONLY when P1 or P2 HP <= 30%, 1x/Round) */}
+        <div
+          style={{ ...controlStyle('finisher'), touchAction: 'none' }}
+          onPointerDown={(e) => {
+            if (hudEditMode) startControlDrag('finisher', e);
+            else {
+              e.stopPropagation();
+              e.preventDefault();
+              markButtonDown(e.pointerId, 'finisher');
+              if (p1FinisherReady) pendingTapRef.current.finisher = true;
+            }
+          }}
+          onPointerUp={(e) => markButtonUp(e.pointerId)}
+          onPointerCancel={(e) => markButtonUp(e.pointerId)}
+          className={`pointer-events-auto absolute select-none ${
+            hudEditMode && selectedControl === 'finisher' ? 'ring-2 ring-amber-300 rounded-full' : ''
+          }`}
+        >
+          <button
+            type="button"
+            disabled={!p1FinisherReady && !hudEditMode}
+            style={{ touchAction: 'none' }}
+            className={`relative flex h-13 w-13 sm:h-15 sm:w-15 flex-col items-center justify-center overflow-hidden rounded-full border-2 transition ${
+              p1FinisherReady
+                ? 'animate-pulse border-amber-200 bg-gradient-to-b from-rose-600 via-red-700 to-amber-500 text-white shadow-[0_0_26px_rgba(244,63,94,0.95)] cursor-pointer'
+                : 'border-zinc-800 bg-[#12070c]/88 text-zinc-500 opacity-65 cursor-not-allowed'
+            } ${activeButtons.finisher && p1FinisherReady ? 'scale-90 brightness-125 ring-2 ring-white/80' : 'active:scale-90'}`}
+          >
+            <Skull className="h-4 w-4 sm:h-5 sm:w-5" />
+            <span className="font-display text-[7px] sm:text-[8px] font-bold leading-none tracking-wider">
+              AKHIR
+            </span>
+            <span className="font-mono-num text-[7px] font-bold text-amber-200 leading-none">
+              {p1?.finisherUsed ? 'DIGUNA' : p1FinisherReady ? 'SIAP!' : '≤30% HP'}
+            </span>
+          </button>
+        </div>
+
         {/* Optional Compact P2 Touch Pad for Same-Device Mobile/Tablet Multiplayer */}
         {isMultiplayer && showP2TouchPad && !hudEditMode && (
           <div style={{ touchAction: 'none' }} className="pointer-events-auto absolute right-2 top-[76px] z-25 flex flex-col items-end gap-1 rounded-lg border border-rose-500/70 bg-black/78 p-1.5 select-none">
@@ -1875,6 +2179,23 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
               >
                 RAGE
               </button>
+              <button
+                type="button"
+                disabled={!p2FinisherReady}
+                style={{ touchAction: 'none' }}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  if (p2FinisherReady) p2PendingTapRef.current.finisher = true;
+                }}
+                className={`h-8 px-2 rounded border text-[9px] font-bold active:scale-90 ${
+                  p2FinisherReady
+                    ? 'border-amber-300 bg-rose-700 text-white cursor-pointer'
+                    : 'border-zinc-700 bg-zinc-900/80 text-zinc-500 opacity-60 cursor-not-allowed'
+                }`}
+              >
+                AKHIR
+              </button>
             </div>
           </div>
         )}
@@ -1946,7 +2267,7 @@ export const BattleArenaView: React.FC<BattleArenaViewProps> = ({
           <div className="crimson-panel max-h-full w-full max-w-sm overflow-y-auto rounded-xl border p-5 sm:p-6 text-center">
             <h3 className="font-display text-2xl font-bold text-white">{t.paused}</h3>
             <p className="mt-2 text-xs text-zinc-300">
-              A/D Gerak · 2×A/D atau Q/E Elak · S+Elak Gelongsor · W Lompat 2× · Dekat Dinding+W Lompat Dinding · J Tumbuk · K Tendang · L Tangkis/Parry · U/I Special (3×/Ronde) · R Rage Art · T Kombo 5v5
+              A/D Gerak · 2×A/D atau Q/E Elak · S+Elak Gelongsor · W Lompat 2× · Dekat Dinding+W Lompat Dinding · J Tumbuk · K Tendang · L Tangkis/Parry · U/I Special (3×/Ronde) · R Rage Art · T Kombo 5v5 · G Penghabisan (HP ≤30%)
             </p>
             <div className="mt-6 flex flex-col gap-3">
               <button

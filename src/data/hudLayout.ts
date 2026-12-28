@@ -8,7 +8,8 @@ export type HudControlId =
   | 'skill1'
   | 'skill2'
   | 'rage'
-  | 'teamCombo';
+  | 'teamCombo'
+  | 'finisher';
 
 export interface HudControlPos {
   xPct: number;
@@ -29,6 +30,7 @@ export const HUD_CONTROL_LABELS: Record<HudControlId, string> = {
   skill2: 'Roh 2 (S2)',
   rage: 'Rage Art',
   teamCombo: 'Kombo 5v5 (5×Roh)',
+  finisher: 'Penghabisan (FIN)',
 };
 
 export const HUD_STORAGE_KEY = 'spirit_fighter_hud_v7';
@@ -44,6 +46,7 @@ export const DEFAULT_HUD_LAYOUT: HudLayout = {
   skill2: { xPct: 79, yPct: 60, scale: 1 },
   rage: { xPct: 92, yPct: 49, scale: 1 },
   teamCombo: { xPct: 58, yPct: 68, scale: 1 },
+  finisher: { xPct: 79, yPct: 44, scale: 1 },
 };
 
 export function clampHudPos(pos: HudControlPos): HudControlPos {
@@ -66,6 +69,7 @@ export function cloneHudLayout(layout: HudLayout): HudLayout {
     skill2: { ...layout.skill2 },
     rage: { ...layout.rage },
     teamCombo: { ...layout.teamCombo },
+    finisher: { ...layout.finisher },
   };
 }
 

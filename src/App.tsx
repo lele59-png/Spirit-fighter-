@@ -39,6 +39,7 @@ import { OnlineDuelMatchHandoff, OnlineLobbyModal } from './components/OnlineLob
 import { PlayerRegisterGate } from './components/PlayerRegisterGate.tsx';
 import { ProfileModal } from './components/ProfileModal.tsx';
 import { RosterUpgradeModal } from './components/RosterUpgradeModal.tsx';
+import { RpgArenaView } from './components/RpgArenaView.tsx';
 import { SimulatorAction, SkinSkillSimulator3D } from './components/SkinSkillSimulator3D.tsx';
 import { SpiritFacePortrait } from './components/SpiritFacePortrait.tsx';
 import { FaceRevealEvent, SpiritFaceRevealModal } from './components/SpiritFaceRevealModal.tsx';
@@ -422,6 +423,7 @@ function SpiritFighterApp() {
       durationSec: number;
       defeatedSpiritIds: SpiritId[];
       lostThreeRoundMatch: boolean;
+      bonusDiamonds?: number;
     }) => {
       const outcome = await recordMatchResult(
         profile,
@@ -435,6 +437,7 @@ function SpiritFighterApp() {
         {
           defeatedSpiritIds: res.defeatedSpiritIds,
           lostThreeRoundMatch: res.lostThreeRoundMatch,
+          bonusDiamonds: res.bonusDiamonds,
         },
       );
       setNowMs(Date.now());
@@ -503,6 +506,22 @@ function SpiritFighterApp() {
   }
 
   if (screen === 'playing') {
+    if (selectedMode === 'rpg' && !onlineDuel && connectionMode !== 'multiplayer') {
+      return (
+        <LandscapeStage>
+          <RpgArenaView
+            key={matchKey}
+            profile={profile}
+            botDifficulty={botDifficulty}
+            onMatchFinished={handleMatchFinished}
+            onExit={() => {
+              setOnlineDuel(null);
+              setScreen('title');
+            }}
+          />
+        </LandscapeStage>
+      );
+    }
     return (
       <LandscapeStage>
         <BattleArenaView
@@ -680,7 +699,7 @@ function SpiritFighterApp() {
                       ? 'Kalah 3 ronde — pilih Spirit lain atau tunggu'
                       : !selectedUnlocked
                         ? 'Buka Spirit di Koleksi / Kedai'
-                        : `${selectedMode === 'arcade' ? t.modeArcade : selectedMode === 'ranked' ? t.modeRanked : selectedMode === 'training' ? t.modeTraining : selectedMode === 'boss_training' ? t.modeBossTraining : t.modeClassic} · Koleksi ${totalOwnedSpirits} Spirit`}
+                        : `${selectedMode === 'arcade' ? t.modeArcade : selectedMode === 'ranked' ? t.modeRanked : selectedMode === 'training' ? t.modeTraining : selectedMode === 'boss_training' ? t.modeBossTraining : selectedMode === 'rpg' ? t.modeRpg : t.modeClassic} · Koleksi ${totalOwnedSpirits} Spirit`}
                 </div>
               </div>
             </div>
@@ -733,35 +752,51 @@ function SpiritFighterApp() {
                 setConnectionMode('offline');
               }}
               title={t.modeBossTrainingDesc}
-              className={`col-span-2 flex -skew-x-[10deg] items-center justify-between gap-2 border px-3 py-1.5 sm:px-3.5 sm:py-2 text-left transition-all cursor-pointer ${
+              className={`flex -skew-x-[10deg] flex-col justify-between border px-2.5 py-1.5 sm:px-3 sm:py-2 text-left transition-all cursor-pointer ${
                 selectedMode === 'boss_training'
                   ? 'border-amber-300 bg-gradient-to-r from-red-950 via-amber-900/75 to-red-950 text-white shadow-[0_0_20px_rgba(245,158,11,0.35)]'
                   : 'border-red-900/75 bg-gradient-to-r from-[#140508]/95 via-[#1c090d]/95 to-[#140508]/95 text-zinc-200 hover:border-amber-400/80'
               }`}
             >
-              <div className="skew-x-[10deg] flex min-w-0 items-center gap-2">
+              <div className="skew-x-[10deg] flex items-center justify-between gap-1">
+                <span className="font-display text-xs sm:text-sm font-bold uppercase tracking-wide text-amber-200 truncate">
+                  {t.modeBossTraining}
+                </span>
                 <Flame
-                  className={`h-4 w-4 shrink-0 ${
+                  className={`h-3.5 w-3.5 shrink-0 ${
                     selectedMode === 'boss_training' ? 'text-amber-300' : 'text-red-400'
                   }`}
                 />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-display text-xs sm:text-sm font-bold uppercase tracking-wide text-amber-200 truncate">
-                      {t.modeBossTraining}
-                    </span>
-                    <span className="border border-amber-400/60 bg-red-950/90 px-1 py-0 text-[8px] font-bold uppercase tracking-wider text-amber-300">
-                      BOSS MEGA
-                    </span>
-                  </div>
-                  <p className="text-[9px] sm:text-[10px] leading-tight text-zinc-300 truncate">
-                    {t.modeBossTrainingDesc}
-                  </p>
-                </div>
               </div>
-              <span className="skew-x-[10deg] font-mono-num text-[10px] font-bold text-amber-300 shrink-0">
-                LV.10
-              </span>
+              <p className="skew-x-[10deg] mt-0.5 text-[9px] sm:text-[10px] leading-tight text-zinc-300 line-clamp-2">
+                {t.modeBossTrainingDesc}
+              </p>
+            </button>
+            <button
+              onClick={() => {
+                setSelectedMode('rpg');
+                setConnectionMode('offline');
+              }}
+              title={t.modeRpgDesc}
+              className={`flex -skew-x-[10deg] flex-col justify-between border px-2.5 py-1.5 sm:px-3 sm:py-2 text-left transition-all cursor-pointer ${
+                selectedMode === 'rpg'
+                  ? 'border-sky-300 bg-gradient-to-r from-indigo-950 via-sky-900/80 to-indigo-950 text-white shadow-[0_0_20px_rgba(56,189,248,0.4)]'
+                  : 'border-sky-900/75 bg-gradient-to-r from-[#070b18]/95 via-[#0f172a]/95 to-[#070b18]/95 text-zinc-200 hover:border-sky-400/80'
+              }`}
+            >
+              <div className="skew-x-[10deg] flex items-center justify-between gap-1">
+                <span className="font-display text-xs sm:text-sm font-bold uppercase tracking-wide text-sky-200 truncate">
+                  {t.modeRpg}
+                </span>
+                <Globe
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    selectedMode === 'rpg' ? 'text-sky-300' : 'text-sky-500'
+                  }`}
+                />
+              </div>
+              <p className="skew-x-[10deg] mt-0.5 text-[9px] sm:text-[10px] leading-tight text-zinc-300 line-clamp-2">
+                {t.modeRpgDesc}
+              </p>
             </button>
           </div>
 

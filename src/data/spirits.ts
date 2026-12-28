@@ -556,6 +556,52 @@ export const SPIRIT_LIST: SpiritDefinition[] = [
   SPIRITS.panah,
 ];
 
+export interface SpiritFinisherScript {
+  moveName: string;
+  attackerLine1: string;
+  victimRetort: string;
+  spiritBarrageCry: string;
+  closingLine: string;
+}
+
+export const SPIRIT_FINISHER_SCRIPTS: Record<SpiritId, SpiritFinisherScript> = {
+  guruh: {
+    moveName: 'PENYUDUHAN PETIR ASTRAL',
+    attackerLine1: 'Cukup sampai di sini... Petir Roh Penjagaku tidak pernah tersasar!',
+    victimRetort: 'Kilat sekuat itu?! Aku masih belum boleh tumbang di sini!',
+    spiritBarrageCry: 'SANG GURUH! RIBUT SERIBU HALILINTAR — O-RAAA!!',
+    closingLine: 'Pertarungan ini berakhir dengan gema halilintar.',
+  },
+  bayang: {
+    moveName: 'GERHANA SERIBU KERIS',
+    attackerLine1: 'Bayanganmu sudah terperangkap di hujung bilah keris malam ini.',
+    victimRetort: 'Terlalu pantas...! Dari mana datangnya semua bilah bayang ini?!',
+    spiritBarrageCry: 'BAYANG KERIS! TEBASAN GERHANA TERAKHIR — A-RIII!!',
+    closingLine: 'Sunyi kembali menguasai gelanggang... tiada lagi langkah darimu.',
+  },
+  bara: {
+    moveName: 'SUPERNOVA HUKUMAN SURIA',
+    attackerLine1: 'Rasakan bahang matahari teras! Segala pertahananmu akan menjadi abu!',
+    victimRetort: 'Panasnya membakar seluruh ruang! Mustahil aku mampu menahannya!',
+    spiritBarrageCry: 'BARA LANGIT! LETUPAN KOMET PENGHABISAN — DO-RAAA!!',
+    closingLine: 'Hanya bara dan abu yang tinggal selepas cahaya suria.',
+  },
+  benteng: {
+    moveName: 'HEMPASAN MONOLIT ZAMRUD',
+    attackerLine1: 'Tiada siapa dapat menembusi tekad perisai zamrud yang berdiri teguh!',
+    victimRetort: 'Tekanan batu raksasa ini... seluruh bumi seakan mahu terbelah!',
+    spiritBarrageCry: 'BENTENG BESI! RUNTUHAN TITAN ZAMRUD — O-RAAA!!',
+    closingLine: 'Gunung mungkin bergoncang, namun pendirian kami tetap utuh.',
+  },
+  panah: {
+    moveName: 'PANAH CAKERAWALA PENGHABISAN',
+    attackerLine1: 'Satu bidikan terakhir merentasi takdir... dan semuanya selesai.',
+    victimRetort: 'Cahaya anak panah itu mengunci setiap langkahku — tidak!',
+    spiritBarrageCry: 'PANAH ROH! HUJAN BINTANG LASER NOVA — A-RIII!!',
+    closingLine: 'Tepat di sasaran. Bintang kemenangan menyala terang.',
+  },
+};
+
 export const RANK_TIERS: { tier: RankTier; minStars: number; color: string }[] = [
   { tier: 'Pahlawan', minStars: 0, color: '#94a3b8' },
   { tier: 'Elit', minStars: 3, color: '#38bdf8' },

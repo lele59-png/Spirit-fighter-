@@ -138,8 +138,14 @@ function startDuelSimulation(room: DuelServerRoom): void {
   room.seq = 0;
 
   const hooks = {
-    onHit: (kind: 'light' | 'heavy' | 'launcher' | 'counter' | 'wall', spiritId: SpiritId) => {
-      room.audioQueue.push({ kind: 'hit', subKind: kind, spiritId });
+    onHit: (
+      kind: 'light' | 'heavy' | 'launcher' | 'counter' | 'wall',
+      spiritId: SpiritId,
+      comboStep?: number,
+      isAirborne?: boolean,
+      airStep?: number,
+    ) => {
+      room.audioQueue.push({ kind: 'hit', subKind: kind, spiritId, comboStep, isAirborne, airStep });
     },
     onBlock: () => {
       room.audioQueue.push({ kind: 'block' });
@@ -149,6 +155,12 @@ function startDuelSimulation(room: DuelServerRoom): void {
     },
     onSummonCry: (spiritId: SpiritId, isEnemy: boolean, intensity: number) => {
       room.audioQueue.push({ kind: 'summonCry', spiritId, isEnemy, intensity });
+    },
+    onAirComboCry: (spiritId: SpiritId, airStep: number, isEnemy: boolean) => {
+      room.audioQueue.push({ kind: 'airComboCry', spiritId, airStep, isEnemy });
+    },
+    onWallCrash: (spiritId: SpiritId, isStageBreak: boolean, isEnemy: boolean) => {
+      room.audioQueue.push({ kind: 'wallCrash', spiritId, isStageBreak, isEnemy });
     },
     onSpecialReady: (spiritId: SpiritId, isEnemy: boolean) => {
       room.audioQueue.push({ kind: 'specialReady', spiritId, isEnemy });
@@ -164,6 +176,12 @@ function startDuelSimulation(room: DuelServerRoom): void {
     },
     onTeamComboStart: (leadSpiritId: SpiritId, isEnemy: boolean) => {
       room.audioQueue.push({ kind: 'teamComboStart', spiritId: leadSpiritId, isEnemy });
+    },
+    onFinisherStart: (spiritId: SpiritId, isEnemy: boolean) => {
+      room.audioQueue.push({ kind: 'finisherStart', spiritId, isEnemy });
+    },
+    onFinisherImpact: (spiritId: SpiritId, isEnemy: boolean) => {
+      room.audioQueue.push({ kind: 'finisherImpact', spiritId, isEnemy });
     },
     onKo: () => {
       room.audioQueue.push({ kind: 'ko' });

@@ -353,6 +353,7 @@ export async function recordMatchResult(
   options?: {
     defeatedSpiritIds?: SpiritId[];
     lostThreeRoundMatch?: boolean;
+    bonusDiamonds?: number;
   },
 ): Promise<{
   updatedProfile: PlayerProgression;
@@ -384,6 +385,11 @@ export async function recordMatchResult(
   } else if (mode === 'boss_training') {
     coinsEarned = 120 + Math.min(kills * 20, 160);
     diamondsEarned = 12;
+    starDelta = 0;
+  } else if (mode === 'rpg') {
+    const miniBossBonus = Math.min(200, Math.max(0, Math.floor(options?.bonusDiamonds || 0)));
+    coinsEarned = 220 + kills * 24 + deaths * 90 + miniBossBonus * 18;
+    diamondsEarned = 14 + Math.min(40, Math.floor(kills * 0.8) + deaths * 4) + miniBossBonus;
     starDelta = 0;
   }
 
@@ -462,7 +468,7 @@ export async function recordMatchResult(
   if (currentUser && currentUser.emailVerified) {
     const uid = currentUser.uid;
     const matchPath = `players/${uid}/matches/${matchRecord.id}`;
-    const cloudMode = mode === 'arcade' ? 'classic' : mode;
+    const cloudMode = mode === 'arcade' || mode === 'rpg' ? 'classic' : mode;
     try {
       await setDoc(doc(db, 'players', uid, 'matches', matchRecord.id), {
         ownerId: uid,

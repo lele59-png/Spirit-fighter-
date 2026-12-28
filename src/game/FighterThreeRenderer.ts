@@ -132,7 +132,6 @@ const _emberGeo = new THREE.OctahedronGeometry(0.13, 0);
 const _flameDropGeo = new THREE.ConeGeometry(0.15, 0.62, 6);
 const _trailRibbonGeo = new THREE.BoxGeometry(0.055, 0.085, 2.4);
 const _ringGeo = new THREE.TorusGeometry(0.85, 0.095, 8, 28);
-const _ragePillarGeo = new THREE.CylinderGeometry(0.45, 1.35, 14, 10, 1, true);
 const _hitCoreGeo = new THREE.SphereGeometry(0.45, 12, 10);
 const _hitBladeGeo = new THREE.ConeGeometry(0.11, 2.35, 4);
 const _ghostGeo = new THREE.CapsuleGeometry(0.32, 0.95, 4, 8);
@@ -140,6 +139,7 @@ const _fistRushGeo = new THREE.BoxGeometry(0.34, 0.34, 0.68);
 const _speedLineGeo = new THREE.BoxGeometry(0.045, 0.045, 2.2);
 const _projCoreGeo = new THREE.OctahedronGeometry(0.34, 0);
 const _projRingGeo = new THREE.TorusGeometry(0.54, 0.06, 6, 18);
+const _debrisGeo = new THREE.DodecahedronGeometry(0.42, 0);
 const _camTarget = new THREE.Vector3();
 const _camPos = new THREE.Vector3();
 const _dashPalette = ['#fff7ed', '#fde047', '#fb923c', '#ea580c', '#f97316'];
@@ -234,6 +234,8 @@ export class FighterThreeRenderer {
   private p2Vis: FighterVisual | null = null;
   private teamStandRigs = new Map<SpiritId, StandRig>();
   private impactLight: THREE.PointLight;
+  private hemiLight: THREE.HemisphereLight;
+  private keyLight: THREE.DirectionalLight;
   private rimLightL: THREE.DirectionalLight;
   private rimLightR: THREE.DirectionalLight;
   private eclipseDisc: THREE.Mesh | null = null;
@@ -244,8 +246,20 @@ export class FighterThreeRenderer {
   private wallGlowL: THREE.Mesh | null = null;
   private wallGlowR: THREE.Mesh | null = null;
   private stageHandles: ArenaStageHandles | null = null;
+  private currentArenaId: ArenaStageId = 'gunung_berapi';
+  private lastWallBreakId = 0;
 
-  private particles: Particle[] = [];
+  private impactParticlePool: Particle[] = [];
+  private impactParticleCursor = 0;
+  private wallDebrisPool: Particle[] = [];
+  private wallDebrisCursor = 0;
+  private shockRingPool: { mesh: THREE.Mesh; life: number; maxLife: number; grow: number; maxOpacity: number }[] = [];
+  private shockRingCursor = 0;
+  private rushStreakPool: GhostStreak[] = [];
+  private rushStreakCursor = 0;
+  private hitBladePool: GhostStreak[] = [];
+  private hitBladeCursor = 0;
+
   private ambientPool: Particle[] = [];
   private dashFlamePool: Particle[] = [];
   private dashFlameCursor = 0;
@@ -254,8 +268,6 @@ export class FighterThreeRenderer {
   private afterimagePool: GhostStreak[] = [];
   private afterimageCursor = 0;
   private sharedParticleMats = new Map<string, THREE.MeshBasicMaterial>();
-  private ghostStreaks: GhostStreak[] = [];
-  private shockRings: { mesh: THREE.Mesh; life: number; maxLife: number; grow: number }[] = [];
   private projectileMeshes = new Map<number, THREE.Group>();
   private handledImpacts = new Set<number>();
   private ambientEmberTimer = 0;
@@ -321,6 +333,7 @@ export class FighterThreeRenderer {
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
+    this.currentArenaId = arenaId;
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy?.() || 1;
     const handles = buildArenaStage(this.scene, arenaId, maxAniso, this.isSoftwareGl);
     this.stageHandles = handles;
@@ -335,24 +348,24 @@ export class FighterThreeRenderer {
     this.scene.background = new THREE.Color(handles.skyColor);
     this.scene.fog = new THREE.FogExp2(handles.fogColor, handles.fogDensity);
 
-    const hemi = new THREE.HemisphereLight(handles.hemiSky, handles.hemiGround, handles.hemiIntensity);
-    this.scene.add(hemi);
+    this.hemiLight = new THREE.HemisphereLight(handles.hemiSky, handles.hemiGround, handles.hemiIntensity);
+    this.scene.add(this.hemiLight);
 
-    const key = new THREE.DirectionalLight(handles.keyColor, handles.keyIntensity);
-    key.position.set(2.5, 12.5, 8.5);
+    this.keyLight = new THREE.DirectionalLight(handles.keyColor, handles.keyIntensity);
+    this.keyLight.position.set(2.5, 12.5, 8.5);
     if (!this.isSoftwareGl) {
-      key.castShadow = true;
-      key.shadow.mapSize.set(1024, 1024);
-      key.shadow.camera.near = 1;
-      key.shadow.camera.far = 36;
-      key.shadow.camera.left = -12;
-      key.shadow.camera.right = 12;
-      key.shadow.camera.top = 10;
-      key.shadow.camera.bottom = -4;
-      key.shadow.bias = -0.0005;
-      key.shadow.normalBias = 0.025;
+      this.keyLight.castShadow = true;
+      this.keyLight.shadow.mapSize.set(1024, 1024);
+      this.keyLight.shadow.camera.near = 1;
+      this.keyLight.shadow.camera.far = 36;
+      this.keyLight.shadow.camera.left = -12;
+      this.keyLight.shadow.camera.right = 12;
+      this.keyLight.shadow.camera.top = 10;
+      this.keyLight.shadow.camera.bottom = -4;
+      this.keyLight.shadow.bias = -0.0005;
+      this.keyLight.shadow.normalBias = 0.025;
     }
-    this.scene.add(key);
+    this.scene.add(this.keyLight);
 
     this.rimLightL = new THREE.DirectionalLight(handles.rimLColor, handles.baseRimL);
     this.rimLightL.position.set(-10, 5.5, -7);
@@ -426,6 +439,137 @@ export class FighterThreeRenderer {
       m.visible = false;
       this.scene.add(m);
       this.afterimagePool.push({ mesh: m, life: 1, maxLife: 1 });
+    }
+    // Pre-allocate zero-GC pooled hit sparks & embers
+    for (let i = 0; i < 72; i++) {
+      const m = new THREE.Mesh(
+        i % 3 === 0 ? _emberGeo : _sparkGeo,
+        new THREE.MeshBasicMaterial({ color: '#fde047' }),
+      );
+      m.visible = false;
+      this.scene.add(m);
+      this.impactParticlePool.push({ mesh: m, vx: 0, vy: 0, vz: 0, life: 1, maxLife: 1, gravity: -12 });
+    }
+    // Pre-allocate zero-GC pooled shockwave rings
+    for (let i = 0; i < 24; i++) {
+      const m = new THREE.Mesh(
+        _ringGeo,
+        new THREE.MeshBasicMaterial({
+          color: '#fde047',
+          transparent: true,
+          opacity: 0.9,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        }),
+      );
+      m.visible = false;
+      this.scene.add(m);
+      this.shockRingPool.push({ mesh: m, life: 1, maxLife: 1, grow: 4, maxOpacity: 0.92 });
+    }
+    // Pre-allocate zero-GC pooled hit slash blades & cores
+    for (let i = 0; i < 20; i++) {
+      const isCore = i % 3 === 0;
+      const m = new THREE.Mesh(
+        isCore ? _hitCoreGeo : _hitBladeGeo,
+        new THREE.MeshBasicMaterial({
+          color: '#ffffff',
+          transparent: true,
+          opacity: 0.94,
+          depthWrite: false,
+        }),
+      );
+      m.visible = false;
+      this.scene.add(m);
+      this.hitBladePool.push({ mesh: m, life: 1, maxLife: 1, stretch: 1 });
+    }
+    // Pre-allocate zero-GC pooled Stand Rush speedlines & fists
+    for (let i = 0; i < 32; i++) {
+      const isFist = i % 2 === 0;
+      const m = new THREE.Mesh(
+        isFist ? _fistRushGeo : _speedLineGeo,
+        new THREE.MeshBasicMaterial({
+          color: '#fbbf24',
+          transparent: true,
+          opacity: 0.8,
+          depthWrite: false,
+        }),
+      );
+      m.visible = false;
+      this.scene.add(m);
+      this.rushStreakPool.push({ mesh: m, life: 1, maxLife: 1, vx: 0, vy: 0, vz: 0, stretch: 1 });
+    }
+    // Pre-allocate zero-GC pooled destructible wall rubble debris
+    const debrisMat = new THREE.MeshStandardMaterial({
+      color: '#57534e',
+      roughness: 0.72,
+      metalness: 0.28,
+      emissive: '#ea580c',
+      emissiveIntensity: 0.35,
+    });
+    for (let i = 0; i < 36; i++) {
+      const m = new THREE.Mesh(_debrisGeo, debrisMat);
+      m.visible = false;
+      this.scene.add(m);
+      this.wallDebrisPool.push({ mesh: m, vx: 0, vy: 0, vz: 0, life: 1, maxLife: 1, gravity: -22 });
+    }
+  }
+
+  public rebuildStage(nextArenaId: ArenaStageId): void {
+    if (this.currentArenaId === nextArenaId) return;
+    this.currentArenaId = nextArenaId;
+    if (this.stageHandles?.stageGroup) {
+      this.scene.remove(this.stageHandles.stageGroup);
+      disposeObjectSubtree(this.stageHandles.stageGroup);
+    }
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy?.() || 1;
+    const handles = buildArenaStage(this.scene, nextArenaId, maxAniso, this.isSoftwareGl);
+    this.stageHandles = handles;
+    this.eclipseDisc = handles.eclipseDisc;
+    this.searchBeamL = handles.searchBeamL;
+    this.searchBeamR = handles.searchBeamR;
+    this.flamePillars = handles.flamePillars;
+    this.monoliths = handles.monoliths;
+    this.wallGlowL = handles.wallGlowL;
+    this.wallGlowR = handles.wallGlowR;
+
+    this.scene.background = new THREE.Color(handles.skyColor);
+    this.scene.fog = new THREE.FogExp2(handles.fogColor, handles.fogDensity);
+    this.hemiLight.color.set(handles.hemiSky);
+    this.hemiLight.groundColor.set(handles.hemiGround);
+    this.hemiLight.intensity = handles.hemiIntensity;
+    this.keyLight.color.set(handles.keyColor);
+    this.keyLight.intensity = handles.keyIntensity;
+    this.rimLightL.color.set(handles.rimLColor);
+    this.rimLightR.color.set(handles.rimRColor);
+  }
+
+  private spawnWallBreakDebris(x: number, dir: 1 | -1): void {
+    for (let i = 0; i < 34; i++) {
+      const slot = this.wallDebrisPool[this.wallDebrisCursor];
+      this.wallDebrisCursor = (this.wallDebrisCursor + 1) % this.wallDebrisPool.length;
+      slot.mesh.position.set(x, 0.7 + Math.random() * 4.5, (Math.random() - 0.5) * 3.2);
+      slot.vx = dir * (6 + Math.random() * 14);
+      slot.vy = 4.5 + Math.random() * 12;
+      slot.vz = (Math.random() - 0.5) * 11;
+      slot.life = 0;
+      slot.maxLife = 0.95 + Math.random() * 0.5;
+      slot.gravity = -22;
+      slot.mesh.scale.set(0.65 + Math.random() * 1.25, 0.55 + Math.random() * 1.05, 0.65 + Math.random() * 1.15);
+      slot.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      slot.mesh.visible = true;
+    }
+    for (let r = 0; r < 2; r++) {
+      const ring = this.shockRingPool[this.shockRingCursor];
+      this.shockRingCursor = (this.shockRingCursor + 1) % this.shockRingPool.length;
+      ring.mesh.position.set(x, 2.2 + r * 0.6, 0);
+      ring.mesh.rotation.set(0, Math.PI * 0.5, 0);
+      ring.mesh.scale.setScalar(0.8);
+      (ring.mesh.material as THREE.MeshBasicMaterial).color.set(r === 0 ? '#fb923c' : '#fef08a');
+      ring.life = 0;
+      ring.maxLife = 0.55;
+      ring.grow = 14 + r * 6;
+      ring.maxOpacity = 0.95;
+      ring.mesh.visible = true;
     }
   }
 
@@ -601,228 +745,144 @@ export class FighterThreeRenderer {
   }
 
   private spawnStandRushBurst(x: number, y: number, dir: 1 | -1, colorHex: string, count = 4): void {
-    if (this.ghostStreaks.length > 28) return;
     for (let i = 0; i < count; i++) {
-      const isFist = i % 2 === 0;
-      const m = new THREE.Mesh(
-        isFist ? _fistRushGeo : _speedLineGeo,
-        new THREE.MeshBasicMaterial({
-          color: colorHex,
-          transparent: true,
-          opacity: 0.78,
-          depthWrite: false,
-        }),
-      );
+      const slot = this.rushStreakPool[this.rushStreakCursor];
+      this.rushStreakCursor = (this.rushStreakCursor + 1) % this.rushStreakPool.length;
+      const isFist = this.rushStreakCursor % 2 === 0;
+      const mat = slot.mesh.material as THREE.MeshBasicMaterial;
+      mat.color.set(colorHex);
+      mat.opacity = 0.78;
       const oy = (Math.random() - 0.5) * 1.15;
       const oz = (Math.random() - 0.5) * 1.0;
-      m.position.set(x + dir * (0.2 + Math.random() * 0.45), y + oy, oz);
-      m.rotation.y = dir === 1 ? Math.PI / 2 : -Math.PI / 2;
-      m.rotation.x = (Math.random() - 0.5) * 0.35;
-      this.scene.add(m);
-      this.ghostStreaks.push({
-        mesh: m,
-        life: 0,
-        maxLife: isFist ? 0.2 : 0.26,
-        vx: dir * (13 + Math.random() * 8),
-        vy: (Math.random() - 0.5) * 2.4,
-        vz: (Math.random() - 0.5) * 1.5,
-        stretch: isFist ? 0.75 : 1.3,
-      });
+      slot.mesh.position.set(x + dir * (0.2 + Math.random() * 0.45), y + oy, oz);
+      slot.mesh.rotation.set((Math.random() - 0.5) * 0.35, dir === 1 ? Math.PI / 2 : -Math.PI / 2, 0);
+      slot.life = 0;
+      slot.maxLife = isFist ? 0.2 : 0.26;
+      slot.vx = dir * (13 + Math.random() * 8);
+      slot.vy = (Math.random() - 0.5) * 2.4;
+      slot.vz = (Math.random() - 0.5) * 1.5;
+      slot.stretch = isFist ? 0.75 : 1.3;
+      slot.mesh.scale.set(1, 1, slot.stretch);
+      slot.mesh.visible = true;
     }
+  }
+
+  private spawnRingPooled(
+    x: number,
+    y: number,
+    z: number,
+    colorHex: string,
+    maxLife: number,
+    grow: number,
+    rotX = 0,
+    rotY = 0,
+    maxOpacity = 0.92,
+  ): void {
+    const slot = this.shockRingPool[this.shockRingCursor];
+    this.shockRingCursor = (this.shockRingCursor + 1) % this.shockRingPool.length;
+    const mat = slot.mesh.material as THREE.MeshBasicMaterial;
+    mat.color.set(colorHex);
+    mat.opacity = maxOpacity;
+    slot.mesh.position.set(x, y, z);
+    slot.mesh.rotation.set(rotX, rotY, 0);
+    slot.mesh.scale.setScalar(0.28);
+    slot.life = 0;
+    slot.maxLife = maxLife;
+    slot.grow = grow;
+    slot.maxOpacity = maxOpacity;
+    slot.mesh.visible = true;
   }
 
   private spawnImpactBurst(ev: FightImpactEvent): void {
     const isHit = ev.kind !== 'dash';
     const count =
       ev.kind === 'rage'
-        ? 36
+        ? 28
         : ev.kind === 'stand_rush'
-          ? 28
+          ? 20
           : ev.kind === 'launcher' || ev.kind === 'wall'
-            ? 24
+            ? 20
             : ev.kind === 'parry'
-              ? 22
+              ? 18
               : ev.kind === 'dash'
-                ? 8
+                ? 6
                 : ev.kind === 'heavy'
-                  ? 22
-                  : 18;
-    const mat = this.getSharedParticleMat(ev.color);
-    const maxBurstCap = 68;
-    const spawnCount = Math.max(0, Math.min(count, maxBurstCap - this.particles.length));
-    for (let i = 0; i < spawnCount; i++) {
-      const m = new THREE.Mesh(i % 3 === 0 ? _emberGeo : _sparkGeo, mat);
-      m.position.set(ev.x, ev.y, 0.3 + (Math.random() - 0.5) * 0.6);
+                  ? 18
+                  : 14;
+    for (let i = 0; i < count; i++) {
+      const slot = this.impactParticlePool[this.impactParticleCursor];
+      this.impactParticleCursor = (this.impactParticleCursor + 1) % this.impactParticlePool.length;
+      (slot.mesh.material as THREE.MeshBasicMaterial).color.set(ev.color);
+      slot.mesh.position.set(ev.x, ev.y, 0.3 + (Math.random() - 0.5) * 0.6);
       const baseSpeed = ev.kind === 'rage' || ev.kind === 'stand_rush' ? 12.8 : ev.kind === 'dash' ? 4.8 : 9.4;
       const speed = baseSpeed * (0.5 + Math.random() * 0.9);
       const angle = (Math.random() - 0.5) * Math.PI * 1.5;
       const vx = ev.dir * Math.abs(Math.cos(angle)) * speed + (Math.random() - 0.5) * 3.0;
       const vy = Math.sin(angle) * speed * 0.9 + 2.4;
       const vz = (Math.random() - 0.5) * 4.4;
-      m.lookAt(m.position.x + vx, m.position.y + vy, m.position.z + vz);
-      this.scene.add(m);
-      this.particles.push({
-        mesh: m,
-        vx,
-        vy,
-        vz,
-        life: 0,
-        maxLife: 0.28 + Math.random() * 0.28,
-        gravity: ev.kind === 'parry' ? -4 : -13,
-      });
+      slot.vx = vx;
+      slot.vy = vy;
+      slot.vz = vz;
+      slot.life = 0;
+      slot.maxLife = 0.26 + Math.random() * 0.24;
+      slot.gravity = ev.kind === 'parry' ? -4 : -13;
+      slot.mesh.scale.setScalar(1);
+      slot.mesh.lookAt(ev.x + vx, ev.y + vy, slot.mesh.position.z + vz);
+      slot.mesh.visible = true;
     }
 
     if (ev.kind === 'dash') {
-      // Blazing ignition burst of fire embers + additive light streaks + fiery twin shock ring!
       this.spawnDashFireTrail(ev.x, Math.max(0.15, ev.y - 0.35), ev.dir, ev.color, true, false);
-      const fireCoreRing = new THREE.Mesh(
-        _ringGeo,
-        new THREE.MeshBasicMaterial({
-          color: '#fff7ed',
-          transparent: true,
-          opacity: 0.96,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        }),
-      );
-      fireCoreRing.position.set(ev.x, ev.y, 0.28);
-      fireCoreRing.rotation.y = Math.PI / 2;
-      fireCoreRing.scale.setScalar(0.28);
-      this.scene.add(fireCoreRing);
-      this.shockRings.push({
-        mesh: fireCoreRing,
-        life: 0,
-        maxLife: 0.24,
-        grow: 3.1,
-      });
+      this.spawnRingPooled(ev.x, ev.y, 0.28, '#fff7ed', 0.24, 3.1, 0, Math.PI / 2, 0.96);
     }
 
     if (ev.kind === 'stand_rush' || ev.kind === 'rage' || ev.kind === 'spirit') {
-      this.spawnStandRushBurst(ev.x, ev.y, ev.dir, ev.color, ev.kind === 'rage' ? 8 : 5);
+      this.spawnStandRushBurst(ev.x, ev.y, ev.dir, ev.color, ev.kind === 'rage' ? 6 : 4);
     }
 
     if (isHit) {
-      // Blinding hit flash core starburst + twin crossed manga slash blades at strike contact point
-      const flashSphere = new THREE.Mesh(
-        _hitCoreGeo,
-        new THREE.MeshBasicMaterial({
-          color: ev.kind === 'block' ? '#93c5fd' : '#ffffff',
-          transparent: true,
-          opacity: 0.95,
-          depthWrite: false,
-        }),
-      );
-      flashSphere.position.set(ev.x, ev.y, 0.36);
-      this.scene.add(flashSphere);
-      this.shockRings.push({
-        mesh: flashSphere,
-        life: 0,
-        maxLife: ev.kind === 'rage' ? 0.34 : 0.2,
-        grow: ev.kind === 'rage' ? 3.8 : 2.35,
-      });
+      // Pooled slash blades & core starburst (zero runtime material allocation!)
+      for (let b = 0; b < 3; b++) {
+        const slot = this.hitBladePool[this.hitBladeCursor];
+        this.hitBladeCursor = (this.hitBladeCursor + 1) % this.hitBladePool.length;
+        const mat = slot.mesh.material as THREE.MeshBasicMaterial;
+        mat.color.set(b === 0 ? (ev.kind === 'block' ? '#93c5fd' : '#ffffff') : ev.color);
+        mat.opacity = 0.94;
+        slot.mesh.position.set(ev.x, ev.y, 0.36 + b * 0.04);
+        slot.mesh.rotation.set(0, 0, b === 0 ? 0 : (b === 1 ? 0.68 : -0.82) + (Math.random() - 0.5) * 0.25);
+        slot.life = 0;
+        slot.maxLife = ev.kind === 'rage' ? 0.32 : 0.2;
+        slot.stretch = ev.kind === 'rage' || ev.kind === 'launcher' ? 1.55 : 1.12;
+        slot.mesh.scale.setScalar(slot.stretch);
+        slot.mesh.visible = true;
+      }
 
-      const angles = [0.68, -0.82];
-      angles.forEach((ang, idx) => {
-        const blade = new THREE.Mesh(
-          _hitBladeGeo,
-          new THREE.MeshBasicMaterial({
-            color: idx === 0 ? '#ffffff' : ev.color,
-            transparent: true,
-            opacity: 0.94,
-            depthWrite: false,
-          }),
-        );
-        blade.position.set(ev.x, ev.y, 0.42);
-        blade.rotation.z = ang + (Math.random() - 0.5) * 0.28;
-        this.scene.add(blade);
-        this.ghostStreaks.push({
-          mesh: blade,
-          life: 0,
-          maxLife: ev.kind === 'rage' ? 0.3 : 0.19,
-          stretch: ev.kind === 'heavy' || ev.kind === 'launcher' || ev.kind === 'rage' ? 1.55 : 1.15,
-        });
-      });
-
-      // Secondary golden/amber inner shock ring rotated slightly for volumetric depth
-      const innerRing = new THREE.Mesh(
-        _ringGeo,
-        new THREE.MeshBasicMaterial({
-          color: ev.kind === 'block' ? '#60a5fa' : '#fde047',
-          transparent: true,
-          opacity: 0.92,
-          depthWrite: false,
-        }),
+      this.spawnRingPooled(
+        ev.x,
+        ev.y,
+        0.3,
+        ev.kind === 'block' ? '#60a5fa' : '#fde047',
+        ev.kind === 'rage' || ev.kind === 'stand_rush' ? 0.46 : 0.28,
+        ev.kind === 'rage' ? 7.2 : 3.2,
+        0.35,
+        (Math.random() - 0.5) * 0.5,
+        0.9,
       );
-      innerRing.position.set(ev.x, ev.y, 0.3);
-      innerRing.rotation.set(0.35, (Math.random() - 0.5) * 0.5, 0);
-      innerRing.scale.setScalar(0.22);
-      this.scene.add(innerRing);
-      this.shockRings.push({
-        mesh: innerRing,
-        life: 0,
-        maxLife: ev.kind === 'rage' || ev.kind === 'stand_rush' ? 0.48 : 0.28,
-        grow: ev.kind === 'rage' ? 7.2 : 3.2,
-      });
 
       if (ev.kind === 'rage') {
-        // Massive horizontal ground detonation ring + vertical energy eruption pillar
-        const groundBlast = new THREE.Mesh(
-          _ringGeo,
-          new THREE.MeshBasicMaterial({
-            color: ev.color,
-            transparent: true,
-            opacity: 0.96,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false,
-          }),
-        );
-        groundBlast.position.set(ev.x, 0.14, 0.2);
-        groundBlast.rotation.x = -Math.PI / 2;
-        groundBlast.scale.setScalar(0.38);
-        this.scene.add(groundBlast);
-        this.shockRings.push({
-          mesh: groundBlast,
-          life: 0,
-          maxLife: 0.62,
-          grow: 9.4,
-        });
-
-        const skyPillar = new THREE.Mesh(
-          _ragePillarGeo,
-          new THREE.MeshBasicMaterial({
-            color: '#fef08a',
-            transparent: true,
-            opacity: 0.62,
-            side: THREE.DoubleSide,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false,
-          }),
-        );
-        skyPillar.position.set(ev.x, 6.2, 0.1);
-        this.scene.add(skyPillar);
-        this.shockRings.push({
-          mesh: skyPillar,
-          life: 0,
-          maxLife: 0.48,
-          grow: 2.8,
-        });
+        this.spawnRingPooled(ev.x, 0.14, 0.2, ev.color, 0.6, 9.4, -Math.PI / 2, 0, 0.96);
         this.shakeIntensity = Math.max(this.shakeIntensity, 0.62);
       }
     }
 
-    const ring = new THREE.Mesh(
-      _ringGeo,
-      new THREE.MeshBasicMaterial({ color: ev.color, transparent: true, opacity: 0.95, depthWrite: false }),
+    this.spawnRingPooled(
+      ev.x,
+      ev.y,
+      0.25,
+      ev.color,
+      ev.kind === 'rage' || ev.kind === 'stand_rush' ? 0.56 : ev.kind === 'dash' ? 0.22 : 0.34,
+      ev.kind === 'rage' ? 7.6 : ev.kind === 'stand_rush' ? 5.8 : ev.kind === 'dash' ? 2.2 : 4.2,
     );
-    ring.position.set(ev.x, ev.y, 0.25);
-    ring.scale.setScalar(0.3);
-    this.scene.add(ring);
-    this.shockRings.push({
-      mesh: ring,
-      life: 0,
-      maxLife: ev.kind === 'rage' || ev.kind === 'stand_rush' ? 0.58 : ev.kind === 'dash' ? 0.22 : 0.36,
-      grow: ev.kind === 'rage' ? 7.6 : ev.kind === 'stand_rush' ? 5.8 : ev.kind === 'dash' ? 2.2 : 4.4,
-    });
 
     if (isHit) {
       this.impactLight.color.set(ev.color);
@@ -883,6 +943,7 @@ export class FighterThreeRenderer {
   private animateFighterPose(
     vis: FighterVisual,
     f: FighterSimEntity,
+    otherF: FighterSimEntity,
     t: number,
     dt: number,
     soloFocusSide: 'p1' | 'p2' | null = null,
@@ -891,7 +952,12 @@ export class FighterThreeRenderer {
     const bp = r.bodyPivot;
     const prog = f.actionDuration > 0 ? Math.min(1, f.actionTimer / f.actionDuration) : 0;
 
-    vis.root.position.set(f.x, 0, 0);
+    // Subtle Z-lane depth separation when fighters are close so limbs/torsos never fuse or Z-fight!
+    const distToOther = Math.abs(f.x - otherF.x);
+    const targetZLane = distToOther < 2.2 ? (f.id === 'p1' ? 0.16 : -0.16) : 0;
+    vis.root.position.x = f.x;
+    vis.root.position.y = 0;
+    vis.root.position.z = THREE.MathUtils.damp(vis.root.position.z, targetZLane, 16, dt);
     const targetGroupYaw = f.facing === 1 ? Math.PI / 2 : -Math.PI / 2;
     r.group.rotation.y = dampAngle(r.group.rotation.y, targetGroupYaw, 18, dt);
 
@@ -928,7 +994,8 @@ export class FighterThreeRenderer {
       f.action === 'special1' ||
       f.action === 'special2' ||
       f.action === 'rage_art' ||
-      f.action === 'team_combo';
+      f.action === 'team_combo' ||
+      f.action === 'finisher_exec';
     if (highSpeedMove && vis.afterimageTimer <= 0) {
       vis.afterimageTimer = isDashLike ? 0.042 : 0.055;
       this.spawnAfterimage(f.x, f.y, isDashLike ? '#fb923c' : skin.auraHex);
@@ -1655,6 +1722,79 @@ export class FighterThreeRenderer {
         dampLambda = 30;
         break;
       }
+      case 'finisher_exec': {
+        // Dramatic Final Finisher Choreography: swirling high-speed Guardian Spirit barrage -> decisive final blow!
+        const flurry = Math.sin(t * 32);
+        const isClimax = prog > 0.82;
+        if (isClimax) {
+          const swing = Math.min(1, (prog - 0.82) / 0.18);
+          tgt.bodyY = f.y + 0.12;
+          tgt.bodyPitch = 0.28 * swing;
+          tgt.torsoPitch = 0.56 * swing;
+          tgt.torsoYaw = -0.5 + 1.45 * swing;
+          tgt.armRPitch = -2.25;
+          tgt.armRRoll = -0.25;
+          tgt.forearmRBend = -0.05;
+          tgt.armLPitch = -0.7;
+          tgt.armLRoll = 0.55;
+          tgt.legLPitch = -0.45;
+          tgt.shinLBend = 0.65;
+          tgt.legRPitch = 0.48;
+          tgt.shinRBend = 0.32;
+          tgt.capePitch = 1.4;
+          tgt.capeLowerPitch = 1.25;
+          weaponScale = 3.1;
+          tgt.slashOpacity = 1.0;
+          tgt.slashRotX = 0.2;
+          tgt.slashRotZ = swing * 8.4;
+          tgt.slashScale = 2.45;
+          dampLambda = 42;
+        } else {
+          tgt.bodyY = f.y + 0.16 + Math.abs(Math.sin(t * 14)) * 0.22;
+          tgt.bodyPitch = 0.26 + flurry * 0.1;
+          tgt.bodyYaw = Math.sin(t * 20) * 0.48;
+          tgt.torsoPitch = 0.36;
+          tgt.torsoYaw = flurry * 0.82;
+          tgt.torsoRoll = Math.cos(t * 16) * 0.18;
+          tgt.armLPitch = -2.1 - flurry * 0.55;
+          tgt.armRPitch = -2.1 + flurry * 0.55;
+          tgt.forearmLBend = -0.15;
+          tgt.forearmRBend = -0.15;
+          tgt.legLPitch = -0.68;
+          tgt.shinLBend = 0.96;
+          tgt.legRPitch = 0.54;
+          tgt.shinRBend = 0.46;
+          tgt.capePitch = 1.25 + Math.sin(t * 26) * 0.24;
+          tgt.capeLowerPitch = 1.15;
+          weaponScale = 2.45 + Math.abs(flurry) * 1.1;
+          tgt.slashOpacity = 0.96;
+          tgt.slashRotX = 0.22;
+          tgt.slashRotZ = t * 12.5;
+          tgt.slashScale = 2.15;
+          dampLambda = 34;
+        }
+        break;
+      }
+      case 'finisher_victim': {
+        // Caught mid-air inside the Guardian Spirit barrage before final impact
+        const shudder = Math.sin(t * 48) * 0.18;
+        tgt.bodyY = f.y;
+        tgt.bodyPitch = -0.45 + shudder;
+        tgt.bodyRoll = Math.cos(t * 36) * 0.14;
+        tgt.torsoPitch = -0.48 - Math.abs(shudder);
+        tgt.torsoYaw = Math.sin(t * 30) * 0.34;
+        tgt.headPitch = -0.42;
+        tgt.armLPitch = -0.35;
+        tgt.armLRoll = 1.05;
+        tgt.armRPitch = -0.35;
+        tgt.armRRoll = -1.05;
+        tgt.legLPitch = -0.44;
+        tgt.shinLBend = 0.85;
+        tgt.legRPitch = 0.38;
+        tgt.shinRBend = 0.65;
+        dampLambda = 28;
+        break;
+      }
       case 'hitstun':
       case 'hitstun_crouch': {
         const recoil = Math.sin(Math.min(1, f.hitFlash * 1.4) * Math.PI * 0.5);
@@ -1918,22 +2058,21 @@ export class FighterThreeRenderer {
     if (showStand || p.standScale > 0.06) {
       stand.group.visible = true;
       const isUlt = f.standSlot === 3 && activeSummon;
-      const offsetX = activeSummon
-        ? f.standOffsetX || -f.facing * 1.35
+      // Keep Guardian Spirit positioned cleanly behind/flanking owner and clear of opponent's body!
+      let rawOffsetX = activeSummon
+        ? f.standOffsetX || -f.facing * 1.55
         : finisherEcho
-          ? f.facing * 0.95
-          : -f.facing * 1.18;
-      const targetPosX = THREE.MathUtils.damp(stand.group.position.x, offsetX, 14, dt);
-      const targetPosY = Math.max(
-        0.28,
-        THREE.MathUtils.damp(
-          stand.group.position.y,
-          Math.max(0.28, f.y + (isUlt ? 0.45 : heatGuardianHover && !activeSummon ? 0.6 : 0.25) + Math.sin(t * 5.8 + sideOffset) * 0.14),
-          14,
-          dt,
-        ),
-      );
-      stand.group.position.set(targetPosX, targetPosY, isUlt ? -0.9 : -0.55);
+          ? -f.facing * 1.15
+          : -f.facing * 1.42;
+      if (Math.sign(rawOffsetX) === Math.sign(otherF.x - f.x) && Math.abs(f.x + rawOffsetX - otherF.x) < 1.45) {
+        rawOffsetX = -f.facing * 1.6;
+      }
+      const targetPosX = THREE.MathUtils.damp(stand.group.position.x, rawOffsetX, 16, dt);
+      // Sync Spirit Y tightly with fighter f.y (StandRig torso is already +1.88 local) so both rise together in mid-air!
+      const airSyncY = Math.max(0.02, f.y + (isUlt ? 0.14 : 0.04) + Math.sin(t * 5.8 + sideOffset) * 0.07);
+      const targetPosY = THREE.MathUtils.damp(stand.group.position.y, airSyncY, 18, dt);
+      const targetPosZ = f.id === 'p1' ? (isUlt ? -1.15 : -0.88) : (isUlt ? -1.48 : -1.18);
+      stand.group.position.set(targetPosX, targetPosY, THREE.MathUtils.damp(stand.group.position.z, targetPosZ, 14, dt));
       stand.group.rotation.y = dampAngle(stand.group.rotation.y, f.facing === 1 ? Math.PI / 2 - 0.15 : -Math.PI / 2 + 0.15, 16, dt);
       stand.group.scale.setScalar(Math.max(0.05, p.standScale));
 
@@ -1947,7 +2086,7 @@ export class FighterThreeRenderer {
           ? 'ready'
           : f.action === 'special_brace'
             ? 'brace'
-            : f.action === 'rage_art'
+            : f.action === 'rage_art' || f.action === 'finisher_exec'
               ? 'rage'
               : f.action === 'victory'
                 ? 'victory'
@@ -2126,10 +2265,18 @@ export class FighterThreeRenderer {
       }
 
       if (snap) {
+        if (snap.arenaId && snap.arenaId !== this.currentArenaId) {
+          this.rebuildStage(snap.arenaId);
+        }
+        if (snap.stageTransition && snap.stageTransition.id !== this.lastWallBreakId) {
+          this.lastWallBreakId = snap.stageTransition.id;
+          this.spawnWallBreakDebris(snap.stageTransition.dir * STAGE_HALF_X, snap.stageTransition.dir);
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.85);
+        }
         this.p1Vis = this.ensureFighterVisual(snap.p1, this.p1Vis);
         this.p2Vis = this.ensureFighterVisual(snap.p2, this.p2Vis);
-        this.animateFighterPose(this.p1Vis, snap.p1, elapsed, dt, snap.soloFocusSide ?? null);
-        this.animateFighterPose(this.p2Vis, snap.p2, elapsed, dt, snap.soloFocusSide ?? null);
+        this.animateFighterPose(this.p1Vis, snap.p1, snap.p2, elapsed, dt, snap.soloFocusSide ?? null);
+        this.animateFighterPose(this.p2Vis, snap.p2, snap.p1, elapsed, dt, snap.soloFocusSide ?? null);
         this.syncTeamFormationStands(snap, elapsed, dt);
         this.syncProjectiles(snap, elapsed);
 
@@ -2140,12 +2287,16 @@ export class FighterThreeRenderer {
           snap.p1.action === 'special1' ||
           snap.p1.action === 'special2' ||
           snap.p1.action === 'rage_art' ||
-          snap.p1.action === 'team_combo';
+          snap.p1.action === 'team_combo' ||
+          snap.p1.action === 'finisher_exec' ||
+          ((snap.p1.action === 'air_combo_2' || snap.p1.action === 'air_combo_3') && snap.p1.standTimer > 0);
         const p2Rushing =
           snap.p2.action === 'special1' ||
           snap.p2.action === 'special2' ||
           snap.p2.action === 'rage_art' ||
-          snap.p2.action === 'team_combo';
+          snap.p2.action === 'team_combo' ||
+          snap.p2.action === 'finisher_exec' ||
+          ((snap.p2.action === 'air_combo_2' || snap.p2.action === 'air_combo_3') && snap.p2.standTimer > 0);
         if ((p1Rushing || p2Rushing || teamActive) && this.standRushTimer <= 0) {
           this.standRushTimer = 0.065;
           if (p1Rushing) {
@@ -2166,15 +2317,17 @@ export class FighterThreeRenderer {
           }
         }
 
-        // Dynamic arena rim light reactivity during Special / Rage / 5v5 Team Combo
+        // Dynamic arena rim light reactivity during Special / Rage / Finisher / 5v5 Team Combo
         const p1Special =
           snap.p1.action === 'special_ready' ||
           snap.p1.action === 'rage_art' ||
-          snap.p1.action === 'team_combo';
+          snap.p1.action === 'team_combo' ||
+          snap.p1.action === 'finisher_exec';
         const p2Special =
           snap.p2.action === 'special_ready' ||
           snap.p2.action === 'rage_art' ||
-          snap.p2.action === 'team_combo';
+          snap.p2.action === 'team_combo' ||
+          snap.p2.action === 'finisher_exec';
         const baseL = this.stageHandles?.baseRimL ?? 1.9;
         const baseR = this.stageHandles?.baseRimR ?? 2.25;
         this.rimLightL.intensity = THREE.MathUtils.damp(
@@ -2303,11 +2456,18 @@ export class FighterThreeRenderer {
           orbitOffsetX = Math.sin(elapsed * 4.2) * 2.25;
         } else if (snap.cameraZoom > 0.05 && snap.cameraFocusSide) {
           const targetF = snap.cameraFocusSide === 'p1' ? snap.p1 : snap.p2;
-          const slowMoBoost = snap.slowMoScale < 0.75 ? 1.22 : 1.0;
-          sideFocusX = THREE.MathUtils.lerp(midX, targetF.x, snap.cameraZoom * 0.28 * slowMoBoost);
-          sideDesiredZ -= snap.cameraZoom * 1.25 * slowMoBoost;
-          sideDesiredY = THREE.MathUtils.lerp(sideDesiredY, Math.max(2.15, targetF.y + 1.55), snap.cameraZoom * 0.35);
-          orbitOffsetX = (snap.cameraFocusSide === 'p1' ? -0.6 : 0.6) * snap.cameraZoom;
+          const isRageSlowMo = snap.slowMoScale < 0.65 && snap.cameraZoom > 0.45;
+          const slowMoBoost = isRageSlowMo ? 1.85 : snap.slowMoScale < 0.75 ? 1.25 : 1.0;
+          sideFocusX = THREE.MathUtils.lerp(midX, targetF.x, Math.min(0.88, snap.cameraZoom * 0.34 * slowMoBoost));
+          sideDesiredZ = Math.max(4.6, sideDesiredZ - snap.cameraZoom * 1.45 * slowMoBoost);
+          sideDesiredY = THREE.MathUtils.lerp(
+            sideDesiredY,
+            Math.max(isRageSlowMo ? 1.55 : 2.1, targetF.y + (isRageSlowMo ? 1.15 : 1.55)),
+            Math.min(0.85, snap.cameraZoom * 0.45 * (isRageSlowMo ? 1.4 : 1.0)),
+          );
+          orbitOffsetX =
+            (snap.cameraFocusSide === 'p1' ? -1 : 1) * snap.cameraZoom * (isRageSlowMo ? 1.45 : 0.65) +
+            (isRageSlowMo ? Math.sin(elapsed * 3.8) * 1.1 : 0);
         }
         const sideCamX = sideFocusX * 0.88 + orbitOffsetX;
 
@@ -2315,7 +2475,70 @@ export class FighterThreeRenderer {
         const arcZ = Math.sin(blend * Math.PI) * 1.9;
         const smoothT = blend * blend * (3 - 2 * blend);
 
-        if (snap.soloFocusSide) {
+        if (snap.finisherCutscene) {
+          // 3-Stage Dramatic Finisher Cutscene Choreography:
+          // 1) clash_talk: tight hero close-ups alternating between attacker & opponent with their Spirits towering behind
+          // 2) barrage: swirling kinetic angle around the soaring Guardian Spirit combo
+          // 3) climax_impact: extreme zoom & heavy tremor on the final blow
+          const fc = snap.finisherCutscene;
+          const att = fc.attackerId === 'p1' ? snap.p1 : snap.p2;
+          const vic = fc.victimId === 'p1' ? snap.p1 : snap.p2;
+          if (fc.stage === 'clash_talk') {
+            const speaker = fc.activeDialogueIdx === 0 ? att : vic;
+            const sDir = speaker.facing;
+            _camTarget.set(
+              speaker.x - sDir * 0.25,
+              THREE.MathUtils.clamp(speaker.y + 1.72, 1.4, 5.2),
+              -0.35,
+            );
+            _camPos.set(
+              THREE.MathUtils.clamp(speaker.x + sDir * 2.15, -STAGE_HALF_X - 3.5, STAGE_HALF_X + 3.5),
+              THREE.MathUtils.clamp(speaker.y + 1.58, 1.35, 5.2),
+              4.35,
+            );
+          } else if (fc.stage === 'barrage') {
+            const orbit = Math.sin((fc.timer - 2.55) * 3.8);
+            const focusX = (att.x + vic.x) * 0.5;
+            const focusY = THREE.MathUtils.clamp(Math.max(att.y, vic.y) + 1.25, 1.4, 6.2);
+            _camTarget.set(focusX, focusY, 0);
+            _camPos.set(
+              THREE.MathUtils.clamp(focusX + orbit * 2.6, -STAGE_HALF_X - 3.5, STAGE_HALF_X + 3.5),
+              THREE.MathUtils.clamp(focusY + 0.9 + Math.cos(fc.timer * 4) * 0.45, 1.45, 6.8),
+              5.4 - Math.abs(orbit) * 0.85,
+            );
+          } else {
+            const climaxProg = THREE.MathUtils.clamp((fc.timer - 4.15) / 1.3, 0, 1);
+            if (fc.impactApplied && climaxProg < 0.22) {
+              this.shakeIntensity = Math.max(this.shakeIntensity, 0.78);
+            }
+            _camTarget.set(
+              THREE.MathUtils.lerp(att.x, vic.x, 0.75),
+              THREE.MathUtils.clamp(vic.y + 1.22, 1.1, 6.0),
+              0,
+            );
+            _camPos.set(
+              THREE.MathUtils.clamp(
+                vic.x - att.facing * THREE.MathUtils.lerp(2.8, 4.4, climaxProg),
+                -STAGE_HALF_X - 4.0,
+                STAGE_HALF_X + 4.0,
+              ),
+              THREE.MathUtils.clamp(vic.y + 1.45 + climaxProg * 0.75, 1.35, 6.5),
+              THREE.MathUtils.lerp(4.15, 6.1, climaxProg),
+            );
+          }
+        } else if (snap.stageTransition) {
+          // Dramatic crash-through chase camera following the victim flying across the broken barrier!
+          const tr = snap.stageTransition;
+          const victim = tr.victimId === 'p1' ? snap.p1 : snap.p2;
+          const prog = THREE.MathUtils.clamp(tr.timer / Math.max(0.1, tr.duration), 0, 1);
+          const zoomSweep = Math.sin(prog * Math.PI);
+          _camTarget.set(victim.x, THREE.MathUtils.clamp(victim.y + 1.45, 1.3, 6.5), 0);
+          _camPos.set(
+            victim.x - tr.dir * (3.2 + (1 - zoomSweep) * 2.4),
+            THREE.MathUtils.clamp(victim.y + 2.1 - zoomSweep * 0.55, 1.35, 6.5),
+            6.2 - zoomSweep * 2.1,
+          );
+        } else if (snap.soloFocusSide) {
           // Aerial miss or block: keep camera focused strictly on the attacking character + their Guardian Spirit only!
           const focusF = snap.soloFocusSide === 'p1' ? snap.p1 : snap.p2;
           const fDir = focusF.facing;
@@ -2383,54 +2606,86 @@ export class FighterThreeRenderer {
 
       this.impactLight.intensity = THREE.MathUtils.damp(this.impactLight.intensity, 0, 12, dt);
 
-      for (let i = this.particles.length - 1; i >= 0; i--) {
-        const p = this.particles[i];
+      // Zero-GC pooled hit sparks & impact embers
+      for (let i = 0; i < this.impactParticlePool.length; i++) {
+        const p = this.impactParticlePool[i];
+        if (!p.mesh.visible) continue;
         p.life += dt;
         if (p.life >= p.maxLife) {
-          this.scene.remove(p.mesh);
-          this.particles.splice(i, 1);
+          p.mesh.visible = false;
           continue;
         }
         p.vy += p.gravity * dt;
         p.mesh.position.x += p.vx * dt;
         p.mesh.position.y += p.vy * dt;
         p.mesh.position.z += p.vz * dt;
-        const alpha = 1 - p.life / p.maxLife;
-        p.mesh.scale.setScalar(Math.max(0.05, alpha));
+        p.mesh.scale.setScalar(Math.max(0.05, 1 - p.life / p.maxLife));
       }
 
-      for (let i = this.ghostStreaks.length - 1; i >= 0; i--) {
-        const g = this.ghostStreaks[i];
+      // Zero-GC pooled wall-break rubble chunks
+      for (let i = 0; i < this.wallDebrisPool.length; i++) {
+        const p = this.wallDebrisPool[i];
+        if (!p.mesh.visible) continue;
+        p.life += dt;
+        if (p.life >= p.maxLife) {
+          p.mesh.visible = false;
+          continue;
+        }
+        p.vy += p.gravity * dt;
+        p.mesh.position.x += p.vx * dt;
+        p.mesh.position.y = Math.max(0.1, p.mesh.position.y + p.vy * dt);
+        p.mesh.position.z += p.vz * dt;
+        p.mesh.rotation.x += dt * 7;
+        p.mesh.rotation.z += dt * 6;
+        p.mesh.scale.multiplyScalar(1 - dt * 0.65);
+      }
+
+      // Zero-GC pooled rush streaks & speedlines
+      for (let i = 0; i < this.rushStreakPool.length; i++) {
+        const g = this.rushStreakPool[i];
+        if (!g.mesh.visible) continue;
         g.life += dt;
         if (g.life >= g.maxLife) {
-          this.scene.remove(g.mesh);
-          (g.mesh.material as THREE.Material).dispose();
-          this.ghostStreaks.splice(i, 1);
+          g.mesh.visible = false;
           continue;
         }
         if (g.vx) g.mesh.position.x += g.vx * dt;
         if (g.vy) g.mesh.position.y += g.vy * dt;
         if (g.vz) g.mesh.position.z += g.vz * dt;
         const tNorm = g.life / g.maxLife;
-        const alpha = (1 - tNorm) * (g.vx ? 0.85 : 0.42);
-        (g.mesh.material as THREE.MeshBasicMaterial).opacity = alpha;
+        (g.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - tNorm) * 0.84;
         if (g.stretch) {
           g.mesh.scale.set(1 - tNorm * 0.35, 1 - tNorm * 0.35, g.stretch * (1 + tNorm * 0.9));
         }
       }
 
-      for (let i = this.shockRings.length - 1; i >= 0; i--) {
-        const r = this.shockRings[i];
+      // Zero-GC pooled hit blades & cores
+      for (let i = 0; i < this.hitBladePool.length; i++) {
+        const g = this.hitBladePool[i];
+        if (!g.mesh.visible) continue;
+        g.life += dt;
+        if (g.life >= g.maxLife) {
+          g.mesh.visible = false;
+          continue;
+        }
+        const tNorm = g.life / g.maxLife;
+        (g.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - tNorm) * 0.94;
+        const baseS = g.stretch || 1;
+        g.mesh.scale.setScalar(baseS * (1 + tNorm * 0.85));
+      }
+
+      // Zero-GC pooled shockwave rings
+      for (let i = 0; i < this.shockRingPool.length; i++) {
+        const r = this.shockRingPool[i];
+        if (!r.mesh.visible) continue;
         r.life += dt;
         if (r.life >= r.maxLife) {
-          this.scene.remove(r.mesh);
-          (r.mesh.material as THREE.Material).dispose();
-          this.shockRings.splice(i, 1);
+          r.mesh.visible = false;
           continue;
         }
         const tNorm = r.life / r.maxLife;
-        r.mesh.scale.setScalar(0.35 + tNorm * r.grow);
-        (r.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - tNorm) * 0.9;
+        r.mesh.scale.setScalar(0.32 + tNorm * r.grow);
+        (r.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - tNorm) * r.maxOpacity;
       }
 
       // Animate zero-GC pooled blazing dash flame & ember particles
@@ -2520,6 +2775,11 @@ export class FighterThreeRenderer {
     this.dashFlamePool = [];
     this.lightTrailPool = [];
     this.afterimagePool = [];
+    this.impactParticlePool = [];
+    this.wallDebrisPool = [];
+    this.shockRingPool = [];
+    this.rushStreakPool = [];
+    this.hitBladePool = [];
     this.teamStandRigs.clear();
     this.scene.environment?.dispose();
     this.renderer.dispose();
